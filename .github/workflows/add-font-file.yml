@@ -1,0 +1,82 @@
+name: add-font-file
+
+# Checks `add-font-file!` on each platform with a font that is not
+# installed on the runner.
+
+on:
+  push:
+    branches: [add-font-file]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            arch: x64
+          - name: Mac OS (arm64)
+            os: macos-latest
+            arch: arm64
+          - name: Linux (Ubuntu 22.04, system Pango)
+            os: ubuntu-22.04
+            arch: x64
+          - name: Linux (Ubuntu 24.04, system Pango)
+            os: ubuntu-24.04
+            arch: x64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install drawing libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libfontconfig1 libjpeg-turbo8 libpng16-16
+
+      - uses: Bogdanp/setup-racket@v1.15
+        with:
+          architecture: ${{ matrix.arch }}
+          distribution: full
+          variant: CS
+          version: current
+
+      - name: Use this checkout's draw-lib
+        run: |
+          raco link -u --root draw-lib
+          raco make -v draw-lib/racket/draw.rkt draw-test/tests/racket/draw/add-font-file.rkt
+          racket -e '(displayln (collection-file-path "dc.rkt" "racket" "draw" "private"))'
+
+      - name: Versions
+        run: |
+          racket --version
+          racket -e '(require racket/draw/unsafe/pango) (printf "Pango ~a\n" (pango_version))'
+          racket -e '(require racket/draw/unsafe/pango) (printf "pango_font_map_add_font_file available: ~a\n" (and pango_font_map_add_font_file #t))'
+
+      - name: Download a font that is not installed
+        run: curl -fsSL -o "$RUNNER_TEMP/Lobster-Regular.ttf" https://github.com/google/fonts/raw/main/ofl/lobster/Lobster-Regular.ttf
+
+      - name: Test add-font-file!
+        run: |
+          export PLT_ADD_FONT_FILE="$RUNNER_TEMP/Lobster-Regular.ttf"
+          export PLT_ADD_FONT_FAMILY=Lobster
+          export PLT_ADD_FONT_OUT="$RUNNER_TEMP/add-font-out"
+          racket draw-test/tests/racket/draw/add-font-file.rkt
+
+      - name: Existing font tests
+        run: raco test draw-test/tests/racket/draw/font.rkt draw-test/tests/racket/draw/font-maps.rkt
+
+      - name: Upload rendered images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: add-font-out-${{ matrix.os }}
+          path: ${{ runner.temp }}/add-font-out
+          if-no-files-found: warn
