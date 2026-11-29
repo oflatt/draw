@@ -1,7 +1,10 @@
 #lang racket/base
 (require racket/class
          racket/draw
-         racket/file)
+         racket/file
+         racket/place
+         rackunit
+         syntax/location)
 
 ;; Checks `add-font-file!` with a font that is *not* installed. The
 ;; font is supplied through environment variables, because a font file
@@ -17,11 +20,6 @@
 (define family (getenv "PLT_ADD_FONT_FAMILY"))
 (define out-dir (getenv "PLT_ADD_FONT_OUT"))
 
-(define failures 0)
-(define (check what ok?)
-  (printf "~a ~a\n" (if ok? "ok    " "FAILED") what)
-  (unless ok? (set! failures (add1 failures))))
-
 (define probe "Efficient Extraction 0123456789")
 (define bogus "no such family zz81")
 
@@ -32,13 +30,13 @@
           #t))
   w)
 
-;; Draws `probe` with `font` and returns the pixels
-(define (render font #:scale [scale 1.0] #:smoothing [smoothing 'default])
+;; Draws `probe` with `font` and returns the bitmap and its pixels
+(define (render font #:scale [scale 1.0] #:smoothing [smoothing 'smoothed])
   (define bm (make-bitmap 900 120))
   (define dc (new bitmap-dc% [bitmap bm]))
   (send dc set-background "white")
   (send dc clear)
-  (send dc set-smoothing (if (eq? smoothing 'default) 'smoothed smoothing))
+  (send dc set-smoothing smoothing)
   (send dc scale scale scale)
   (send dc set-font font)
   (send dc draw-text probe 5 5)
@@ -51,23 +49,50 @@
     (make-directory* out-dir)
     (send bm save-file (build-path out-dir name) 'png)))
 
+;; A place that started before a file was added sees its fonts, and a
+;; place can add a file that another place has added already
+(module in-place racket/base
+  (require racket/class
+           racket/draw
+           racket/place)
+  (provide go)
+  (define (go ch)
+    (define family (place-channel-get ch))
+    (define bogus (place-channel-get ch))
+    (define dc (new bitmap-dc% [bitmap (make-bitmap 1 1)]))
+    (define (width fam)
+      (define-values (w h d a)
+        (send dc get-text-extent "Efficient Extraction"
+              (make-font #:face fam #:size 64 #:size-in-pixels? #t)
+              #t))
+      w)
+    ;; measure before the file is added, so that this place has font
+    ;; maps and caches to discard
+    (place-channel-put ch (= (width family) (width bogus)))
+    (define file (place-channel-get ch))
+    (place-channel-put ch (list (not (= (width family) (width bogus)))
+                                (and (member family (get-face-list)) #t)
+                                (void? (add-font-file! file))))))
+
 ;; ----------------------------------------
 ;; Errors, which need no font
 
-(check "missing file raises exn:fail:filesystem"
-       (with-handlers ([exn:fail:filesystem? (lambda (exn) #t)]
-                       [void (lambda (exn) #f)])
-         (add-font-file! (build-path (find-system-path 'temp-dir) "no-such-font-zz81.ttf"))
-         #f))
+(check-exn exn:fail:filesystem?
+           (lambda ()
+             (add-font-file! (build-path (find-system-path 'temp-dir) "no-such-font-zz81.ttf")))
+           "missing file")
+
+(check-exn exn:fail:contract?
+           (lambda () (add-font-file! 'not-a-path))
+           "not a path")
 
 (let ([not-a-font (make-temporary-file "notafont~a.ttf")])
   (call-with-output-file not-a-font #:exists 'truncate
     (lambda (o) (write-string "this is not a font\n" o)))
-  (check "non-font file raises exn:fail"
-         (with-handlers ([exn:fail:filesystem? (lambda (exn) #f)]
-                         [exn:fail? (lambda (exn) #t)])
-           (add-font-file! not-a-font)
-           #f))
+  (check-exn (lambda (exn) (and (exn:fail? exn)
+                                (not (exn:fail:filesystem? exn))))
+             (lambda () (add-font-file! not-a-font))
+             "file that is not a font")
   (delete-file not-a-font))
 
 ;; ----------------------------------------
@@ -96,51 +121,66 @@
    (define-values (bm-bogus px-bogus) (render bogus-font))
    (save bm-before "1-before.png")
 
-   (check "precondition: font is not installed (measures like a missing family)"
-          (= w-before w-bogus))
-   (check "precondition: font is not listed"
-          (not (member family (get-face-list))))
+   (define pl (dynamic-place (quote-module-path in-place) 'go))
+   (place-channel-put pl family)
+   (place-channel-put pl bogus)
+   (check-equal? (sync/timeout 120 pl) #t
+                 "precondition, other place: font is not installed")
 
-   (check "add-font-file! returns void"
-          (void? (add-font-file! file)))
-   (check "adding the same file again is allowed"
-          (void? (add-font-file! file)))
+   (check-equal? w-before w-bogus
+                 "precondition: font is not installed (measures like a missing family)")
+   (check-false (member family (get-face-list))
+                "precondition: font is not listed")
+
+   (check-pred void? (add-font-file! file))
+   (check-pred void? (add-font-file! file)
+               "adding the same file again is allowed")
 
    (define w-after (width dc family))
    (printf "width before ~a, after ~a, missing family ~a\n" w-before w-after w-bogus)
-   (check "same dc: family now measures differently from a missing family"
-          (not (= w-after (width dc bogus))))
-   (check "same dc: cached sizes for uncombined text are not reused"
-          (not (= plain-w-before (plain-width dc))))
-   (check "same dc: a size that was never measured resolves, too"
-          (not (= (width dc family #:size 37) (width dc bogus #:size 37))))
-   (check "family is listed by get-face-list"
-          (and (member family (get-face-list)) #t))
-   (check "a missing family still measures as before"
-          (= w-bogus (width dc bogus)))
+   (check-not-equal? w-after (width dc bogus)
+                     "same dc: family now measures differently from a missing family")
+   (check-not-equal? plain-w-before (plain-width dc)
+                     "same dc: cached sizes for uncombined text are not reused")
+   (check-not-equal? (width dc family #:size 37) (width dc bogus #:size 37)
+                     "same dc: a size that was never measured resolves, too")
+   (check-not-false (member family (get-face-list))
+                    "family is listed by get-face-list")
+   (check-equal? w-bogus (width dc bogus)
+                 "a missing family still measures as before")
 
    (define new-dc (new bitmap-dc% [bitmap (make-bitmap 1 1)]))
-   (check "new dc: family measures the same as in the old dc"
-          (= w-after (width new-dc family)))
+   (check-equal? w-after (width new-dc family)
+                 "new dc: family measures the same as in the old dc")
+
+   (place-channel-put pl file)
+   (check-equal? (sync/timeout 120 pl) '(#t #t #t)
+                 "other place: family resolves, is listed, and the file can be added again")
+
+   (define th-result #f)
+   (thread-wait (thread (lambda () (set! th-result (width new-dc family)))))
+   (check-equal? w-after th-result
+                 "other thread: family measures the same")
 
    ;; Drawing: a font object made before the add, one made after, and
    ;; variations that use different font maps
+   (define (family-font #:size [size 60] #:weight [weight 'normal] #:smoothing [smoothing 'default]
+                        #:face [face family])
+     (make-font #:face face #:size size #:weight weight #:smoothing smoothing
+                #:size-in-pixels? #t))
    (define-values (bm-early px-early) (render early-font))
-   (define-values (bm-late px-late)
-     (render (make-font #:face family #:size 60 #:size-in-pixels? #t)))
+   (define-values (bm-late px-late) (render (family-font)))
    (define-values (bm-bogus2 px-bogus2) (render bogus-font))
-   (define-values (bm-bold px-bold)
-     (render (make-font #:face family #:size 60 #:weight 'bold #:size-in-pixels? #t)))
-   (define-values (bm-scaled px-scaled)
-     (render (make-font #:face family #:size 40 #:size-in-pixels? #t) #:scale 1.5))
+   (define-values (bm-bold px-bold) (render (family-font #:weight 'bold)))
+   (define-values (bm-bogus-bold px-bogus-bold)
+     (render (family-font #:face bogus #:weight 'bold)))
+   (define-values (bm-scaled px-scaled) (render (family-font #:size 40) #:scale 1.5))
    (define-values (bm-scaled-bogus px-scaled-bogus)
-     (render (make-font #:face bogus #:size 40 #:size-in-pixels? #t) #:scale 1.5))
+     (render (family-font #:face bogus #:size 40) #:scale 1.5))
    (define-values (bm-unsmoothed px-unsmoothed)
-     (render (make-font #:face family #:size 60 #:smoothing 'unsmoothed #:size-in-pixels? #t)
-             #:smoothing 'unsmoothed))
+     (render (family-font #:smoothing 'unsmoothed) #:smoothing 'unsmoothed))
    (define-values (bm-unsmoothed-bogus px-unsmoothed-bogus)
-     (render (make-font #:face bogus #:size 60 #:smoothing 'unsmoothed #:size-in-pixels? #t)
-             #:smoothing 'unsmoothed))
+     (render (family-font #:face bogus #:smoothing 'unsmoothed) #:smoothing 'unsmoothed))
    (save bm-early "2-after-font-made-before.png")
    (save bm-late "3-after-font-made-after.png")
    (save bm-bogus2 "4-missing-family.png")
@@ -148,40 +188,64 @@
    (save bm-scaled "6-scaled-dc.png")
    (save bm-unsmoothed "7-unsmoothed.png")
 
-   (check "drawing before the add looked like a missing family"
-          (equal? px-before px-bogus))
-   (check "drawing with a font made before the add changed"
-          (not (equal? px-early px-before)))
-   (check "drawing differs from a missing family"
-          (not (equal? px-early px-bogus2)))
-   (check "font made before and font made after draw the same"
-          (equal? px-early px-late))
+   (check-true (equal? px-before px-bogus)
+               "drawing before the add looked like a missing family")
+   (check-false (equal? px-early px-before)
+                "drawing with a font made before the add changed")
+   (check-false (equal? px-early px-bogus2)
+                "drawing differs from a missing family")
+   (check-true (equal? px-early px-late)
+               "font made before and font made after draw the same")
    ;; whether bold is synthesized for a regular-only family depends on
    ;; the platform, so don't require it to differ from regular
-   (check "bold draws with the added font"
-          (let-values ([(bm px-bogus-bold)
-                        (render (make-font #:face bogus #:size 60 #:weight 'bold #:size-in-pixels? #t))])
-            (not (equal? px-bold px-bogus-bold))))
-   (check "scaled dc draws with the added font"
-          (not (equal? px-scaled px-scaled-bogus)))
-   (check "unsmoothed drawing uses the added font"
-          (not (equal? px-unsmoothed px-unsmoothed-bogus)))
+   (check-false (equal? px-bold px-bogus-bold)
+                "bold draws with the added font")
+   (check-false (equal? px-scaled px-scaled-bogus)
+                "scaled dc draws with the added font")
+   (check-false (equal? px-unsmoothed px-unsmoothed-bogus)
+                "unsmoothed drawing uses the added font")
 
-   ;; PDF output should work and mention the font
-   (define pdf-file (make-temporary-file "addfont~a.pdf"))
-   (define pdf (new pdf-dc% [interactive #f] [output pdf-file] [width 500] [height 120]))
-   (send pdf start-doc "add-font-file")
-   (send pdf start-page)
-   (send pdf set-font (make-font #:face family #:size 30))
-   (send pdf draw-text probe 10 10)
-   (send pdf end-page)
-   (send pdf end-doc)
-   (check "pdf-dc% output is produced"
-          (positive? (file-size pdf-file)))
-   (when out-dir
-     (copy-file pdf-file (build-path out-dir "8-output.pdf") #t))
-   (delete-file pdf-file)])
+   ;; A recorded drawing is played back with the added font
+   (define rec (new record-dc% [width 900] [height 120]))
+   (send rec set-font early-font)
+   (send rec draw-text probe 5 5)
+   (define (play-back proc)
+     (define bm (make-bitmap 900 120))
+     (define dc (new bitmap-dc% [bitmap bm]))
+     (send dc set-background "white")
+     (send dc clear)
+     (send dc set-smoothing 'smoothed)
+     (proc dc)
+     (define bstr (make-bytes (* 4 900 120)))
+     (send bm get-argb-pixels 0 0 900 120 bstr)
+     bstr)
+   (check-true (equal? px-early (play-back (send rec get-recorded-procedure)))
+               "record-dc% playback draws with the added font")
 
-(printf "~a\n" (if (zero? failures) "all checks passed" (format "~a check(s) FAILED" failures)))
-(unless (zero? failures)
-  (exit 1))
+   ;; PDF, PostScript, and SVG output
+   (define (output-with make-dc suffix)
+     (define out-file (make-temporary-file (string-append "addfont~a." suffix)))
+     (define dc (make-dc out-file))
+     (send dc start-doc "add-font-file")
+     (send dc start-page)
+     (send dc set-font (make-font #:face family #:size 30))
+     (send dc draw-text probe 10 10)
+     (send dc end-page)
+     (send dc end-doc)
+     (define size (file-size out-file))
+     (when out-dir
+       (copy-file out-file (build-path out-dir (string-append "8-output." suffix)) #t))
+     (delete-file out-file)
+     size)
+   (check-true (positive? (output-with (lambda (f) (new pdf-dc% [interactive #f] [output f]
+                                                        [width 500] [height 120]))
+                                       "pdf"))
+               "pdf-dc% output is produced")
+   (check-true (positive? (output-with (lambda (f) (new post-script-dc% [interactive #f] [output f]
+                                                        [width 500] [height 120]))
+                                       "ps"))
+               "post-script-dc% output is produced")
+   (check-true (positive? (output-with (lambda (f) (new svg-dc% [output f] [exists 'truncate]
+                                                        [width 500] [height 120]))
+                                       "svg"))
+               "svg-dc% output is produced")])

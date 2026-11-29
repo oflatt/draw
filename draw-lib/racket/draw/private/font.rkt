@@ -9,7 +9,8 @@
          "font-dir.rkt"
          "local.rkt"
          "xp.rkt"
-         "lock.rkt")
+         "lock.rkt"
+         "font-file.rkt")
 
 (provide font%
          font-list% the-font-list current-font-list
@@ -378,6 +379,8 @@
 (define (get-face-list [mode 'all] #:all-variants? [all-variants? #f])
   (unless (or (eq? mode 'all) (eq? mode 'mono))
     (raise-type-error get-face-list "'all or 'mono" mode))
+  ;; make sure the default font map has the fonts from added files:
+  (font-file-generation)
   (sort
    (apply
     append

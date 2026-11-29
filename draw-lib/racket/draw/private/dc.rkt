@@ -23,15 +23,13 @@
          "transform.rkt"
          "local.rkt"
          "emoji.rkt"
-         "font-file.rkt"
-         (only-in ffi/file security-guard-check-file))
+         "font-file.rkt")
 
 (provide dc-mixin
          dc-backend<%>
          default-dc-backend%
          do-set-pen!
          do-set-brush!
-         add-font-file!
          (protect-out set-font-map-init-hook!))
 
 (define-local-member-name
@@ -261,85 +259,23 @@
 ;; a cache for the hash-table lookup.
 (define font-maps (make-vector 8 #f))
 
-(define (for-each-font-map proc)
-  (for ([e (in-vector font-maps)])
-    (cond
-      [(not e) (void)]
-      [(vector? e)
-       (for ([fm (in-hash-values (vector-ref e 2))])
-         (proc fm))]
-      [else (proc e)])))
-
 ;; This hook is used for Mac OS control font access:
 (define font-map-init-hook void)
 (define (set-font-map-init-hook! proc)
   (set! font-map-init-hook proc)
-  (for-each-font-map proc))
+  (for ([e (in-vector font-maps)])
+    (when e
+      (font-map-init-hook e))))
 
-;; Font files added with `add-font-file!`, most recent first; see
-;; "font-file.rkt". Each is added to every font map when the font map
-;; is created. A font map that already exists when a file is added is
-;; not updated in place, because that is not possible for all font
-;; maps (CoreText) and leaves stale lookups cached in others
-;; (Fontconfig with Pango 1.58); instead, existing font maps are
-;; discarded, so that new ones are created on demand.
-(define font-file-registrations '())
-
-;; Incremented when a font file is added. A dc caches Pango contexts,
-;; layouts, and text sizes that were computed with the fonts that
-;; existed at the time, so each dc discards those when the generation
-;; changes.
-(define font-generation 0)
-
-;; Forgets the font maps, so that new ones are created on demand, and
-;; replaces the default font map, which is the one that `get-face-list`
-;; consults. The result is #f if the new default font map rejected an
-;; added font file.
-(define (discard-font-maps!)
-  (for ([i (in-range (vector-length font-maps))])
-    (vector-set! font-maps i #f))
-  (define fm (pango_cairo_font_map_new))
-  (begin0
-    (install-font-files! fm)
-    (pango_cairo_font_map_set_default fm)))
-(define added-font-files (make-hash)) ; complete path -> #t
-
-;; Returns #f if the font map rejected a file
-(define (install-font-files! fm)
-  (for/fold ([ok? #t]) ([reg (in-list (reverse font-file-registrations))])
-    (and (font-map-add-registered-font! fm reg) ok?)))
-
-(define (add-font-file! path-in)
-  (define who 'add-font-file!)
-  (unless (path-string? path-in)
-    (raise-argument-error who "path-string?" path-in))
-  (define path (simplify-path (path->complete-path path-in)))
-  (security-guard-check-file who path '(read))
-  (unless (file-exists? path)
-    (raise (exn:fail:filesystem
-            (format "~a: file not found\n  path: ~a" who path)
-            (current-continuation-marks))))
-  (define reg
-    (call-as-atomic
-     (lambda ()
-       (and (not (hash-ref added-font-files path #f))
-            (let ([reg (register-font-file! who path)])
-              (hash-set! added-font-files path #t)
-              (set! font-file-registrations (cons reg font-file-registrations))
-              reg)))))
-  (when reg
-    (define ok? (discard-font-maps!))
-    (set! font-generation (add1 font-generation))
-    (unless ok?
-      ;; the platform accepted the file, but Pango did not
-      (call-as-atomic
-       (lambda ()
-         (hash-remove! added-font-files path)
-         (set! font-file-registrations (remq reg font-file-registrations))))
-      (discard-font-maps!)
-      (raise (exn:fail
-              (format "~a: could not load font file\n  path: ~a" who path)
-              (current-continuation-marks))))))
+;; Font maps are discarded when a font file is added; see "font-file.rkt"
+(define font-maps-generation 0)
+(define (check-font-maps-generation!)
+  (define gen (font-file-generation))
+  (unless (eqv? gen font-maps-generation)
+    (set! font-maps-generation gen)
+    (for ([i (in-range (vector-length font-maps))])
+      (vector-set! font-maps i #f)))
+  gen)
 
 (define UNALIGNED-INDEX 4)
 (define multi-font-map-boundary
@@ -414,7 +350,7 @@
     ;; pango contexts, one per smoothing kind:
     (define contexts (make-vector (vector-length font-maps) #f))
     (define desc-layoutss (make-vector (vector-length font-maps) #f))
-    (define seen-font-generation font-generation)
+    (define seen-font-generation font-maps-generation)
 
     (define pen (send the-pen-list find-or-create-pen "black" 1 'solid))
     (define brush (send the-brush-list find-or-create-brush "white" 'solid))
@@ -1462,10 +1398,13 @@
     (define size-cache (make-weak-hasheq))
     (define effective-scale-font-cached? #t)
 
-    ;; Discards everything that was computed before a font file was added
+    ;; Contexts, layouts, and sizes were computed with the fonts that
+    ;; were available at the time, so they are discarded when a font
+    ;; file is added
     (define/private (check-font-generation)
-      (unless (eqv? seen-font-generation font-generation)
-        (set! seen-font-generation font-generation)
+      (define gen (check-font-maps-generation!))
+      (unless (eqv? seen-font-generation gen)
+        (set! seen-font-generation gen)
         (set! contexts (make-vector (vector-length font-maps) #f))
         (set! desc-layoutss (make-vector (vector-length font-maps) #f))
         (set! size-cache (make-weak-hasheq))))

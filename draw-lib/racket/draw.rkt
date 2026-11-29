@@ -14,7 +14,7 @@
          "draw/private/bitmap.rkt"
          "draw/private/dc-path.rkt"
          "draw/private/dc-intf.rkt"
-         (only-in "draw/private/dc.rkt" add-font-file!)
+         "draw/private/font-file.rkt"
          "draw/private/bitmap-dc.rkt"
          "draw/private/record-dc.rkt"
          "draw/private/post-script-dc.rkt"
