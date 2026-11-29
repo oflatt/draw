@@ -8,10 +8,9 @@
 ;;    for the current process only. Nothing is installed, and no other
 ;;    process sees the font.
 ;;
-;;  * `font-map-add-registered-font!` tells one Pango font map about a
-;;    registered file. "dc.rkt" applies it to every font map that
-;;    exists and to every one that it creates afterward. Where a font
-;;    map cannot be told, "dc.rkt" discards its font maps instead.
+;;  * `font-map-add-registered-font!` tells one newly created Pango
+;;    font map about a registered file. A font map that existed before
+;;    the file was registered is never told; "dc.rkt" discards those.
 ;;
 ;; Windows: Pango's Win32 font map finds fonts through DirectWrite and
 ;; shapes text with them, but Cairo then draws through GDI. So the
@@ -20,27 +19,21 @@
 ;; with only the former, GDI substitutes some other font and draws
 ;; that font's glyphs at the added font's glyph indices.
 ;;
-;; Unix: `pango_font_map_add_font_file` is the whole job for Pango
-;; 1.56 and later. For older versions, the file is added to the
-;; current Fontconfig configuration, and each font map is told that
-;; the configuration changed.
+;; Unix: `pango_font_map_add_font_file` for Pango 1.56 and later. For
+;; older versions, the file is added to the current Fontconfig
+;; configuration, which a font map uses when it is created.
 ;;
 ;; Mac OS: Pango's CoreText font map does not implement
 ;; `pango_font_map_add_font_file`, and it enumerates the available
 ;; fonts just once, when it is created. Registering the file with
 ;; CoreText at process scope makes it available to font maps that are
-;; created afterward, and there is no way to tell an existing font map
-;; about it, so "dc.rkt" discards its font maps when a file is added.
+;; created afterward.
 (require ffi/unsafe
          ffi/winapi
          "../unsafe/pango.rkt")
 
 (provide register-font-file!
-         font-map-add-registered-font!
-         font-maps-see-registered-fonts-only-when-created?)
-
-(define font-maps-see-registered-fonts-only-when-created?
-  (eq? 'macosx (system-type)))
+         font-map-add-registered-font!)
 
 ;; A registration records a file that the platform accepted
 (struct registration (path))
@@ -76,18 +69,6 @@
     (get-ffi-obj 'FcConfigAppFontAddFile fc-lib (_fun _pointer _path -> _bool)))
   (unless (FcConfigAppFontAddFile #f path)
     (fail who path "not accepted as a font by Fontconfig")))
-
-(define fc-font-map-config-changed
-  (let ([proc #f])
-    (lambda (fm)
-      (unless proc
-        (set! proc
-              (with-handlers ([exn:fail? (lambda (exn) void)])
-                (get-ffi-obj 'pango_fc_font_map_config_changed
-                             (ffi-lib "libpangoft2-1.0" '("0" ""))
-                             (_fun _pointer -> _void)
-                             (lambda () void)))))
-      (proc fm))))
 
 ;; ----------------------------------------
 ;; Mac OS
@@ -150,6 +131,5 @@
        [pango_font_map_add_font_file
         (pango_font_map_add_font_file fm (registration-path reg))]
        [else
-        ;; registered with Fontconfig
-        (fc-font-map-config-changed fm)
+        ;; registered with Fontconfig, which a new font map consults
         #t])]))

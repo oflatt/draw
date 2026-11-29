@@ -277,8 +277,12 @@
   (for-each-font-map proc))
 
 ;; Font files added with `add-font-file!`, most recent first; see
-;; "font-file.rkt". Each is added to every font map, including the
-;; ones that are created later.
+;; "font-file.rkt". Each is added to every font map when the font map
+;; is created. A font map that already exists when a file is added is
+;; not updated in place, because that is not possible for all font
+;; maps (CoreText) and leaves stale lookups cached in others
+;; (Fontconfig with Pango 1.58); instead, existing font maps are
+;; discarded, so that new ones are created on demand.
 (define font-file-registrations '())
 
 ;; Incremented when a font file is added. A dc caches Pango contexts,
@@ -287,18 +291,23 @@
 ;; changes.
 (define font-generation 0)
 
-;; For a platform where an existing font map cannot be told about a new
-;; font: forget the font maps, so that new ones are created on demand
+;; Forgets the font maps, so that new ones are created on demand, and
+;; replaces the default font map, which is the one that `get-face-list`
+;; consults. The result is #f if the new default font map rejected an
+;; added font file.
 (define (discard-font-maps!)
   (for ([i (in-range (vector-length font-maps))])
     (vector-set! font-maps i #f))
-  ;; The default font map is the one that `get-face-list` consults:
-  (pango_cairo_font_map_set_default (pango_cairo_font_map_new)))
+  (define fm (pango_cairo_font_map_new))
+  (begin0
+    (install-font-files! fm)
+    (pango_cairo_font_map_set_default fm)))
 (define added-font-files (make-hash)) ; complete path -> #t
 
+;; Returns #f if the font map rejected a file
 (define (install-font-files! fm)
-  (for ([reg (in-list (reverse font-file-registrations))])
-    (font-map-add-registered-font! fm reg)))
+  (for/fold ([ok? #t]) ([reg (in-list (reverse font-file-registrations))])
+    (and (font-map-add-registered-font! fm reg) ok?)))
 
 (define (add-font-file! path-in)
   (define who 'add-font-file!)
@@ -319,19 +328,15 @@
               (set! font-file-registrations (cons reg font-file-registrations))
               reg)))))
   (when reg
-    (define ok? #t)
-    (define (add! fm)
-      (unless (font-map-add-registered-font! fm reg)
-        (set! ok? #f)))
-    (cond
-      [font-maps-see-registered-fonts-only-when-created?
-       (discard-font-maps!)]
-      [else
-       (for-each-font-map add!)
-       ;; The default font map is the one that `get-face-list` consults:
-       (add! (pango_cairo_font_map_get_default))])
+    (define ok? (discard-font-maps!))
     (set! font-generation (add1 font-generation))
     (unless ok?
+      ;; the platform accepted the file, but Pango did not
+      (call-as-atomic
+       (lambda ()
+         (hash-remove! added-font-files path)
+         (set! font-file-registrations (remq reg font-file-registrations))))
+      (discard-font-maps!)
       (raise (exn:fail
               (format "~a: could not load font file\n  path: ~a" who path)
               (current-continuation-marks))))))
