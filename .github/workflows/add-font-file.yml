@@ -29,6 +29,16 @@ jobs:
           - name: Linux (Ubuntu 24.04, system Pango)
             os: ubuntu-24.04
             arch: x64
+          # Debian 13 has Pango 1.56, where `pango_font_map_add_font_file` exists
+          - name: Linux (Debian 13 container, Pango 1.56)
+            os: ubuntu-latest
+            arch: x64
+            container: debian:trixie
+          - name: Linux (Debian unstable container, newest Pango)
+            os: ubuntu-latest
+            arch: x64
+            container: debian:sid
+    container: ${{ matrix.container }}
     defaults:
       run:
         shell: bash
@@ -38,8 +48,11 @@ jobs:
       - name: Install drawing libraries (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libfontconfig1 libjpeg-turbo8 libpng16-16
+          SUDO=$(command -v sudo || true)
+          $SUDO apt-get update
+          $SUDO apt-get install -y ca-certificates curl git fontconfig fonts-dejavu-core libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libfontconfig1
+          $SUDO apt-get install -y libjpeg-turbo8 || $SUDO apt-get install -y libjpeg62-turbo
+          $SUDO apt-get install -y libpng16-16 || $SUDO apt-get install -y libpng16-16t64
 
       - uses: Bogdanp/setup-racket@v1.15
         with:
@@ -77,6 +90,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: add-font-out-${{ matrix.os }}
+          name: add-font-out-${{ strategy.job-index }}-${{ matrix.os }}
           path: ${{ runner.temp }}/add-font-out
           if-no-files-found: warn
