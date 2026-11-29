@@ -3,24 +3,18 @@
          racket/draw
          racket/file
          racket/place
+         racket/runtime-path
          rackunit
          syntax/location)
 
-;; Checks `add-font-file!` with a font that is *not* installed. The
-;; font is supplied through environment variables, because a font file
-;; is not part of this package:
-;;
-;;   PLT_ADD_FONT_FILE   = path of a font file, such as a ".ttf"
-;;   PLT_ADD_FONT_FAMILY = the family name of the font in the file
-;;   PLT_ADD_FONT_OUT    = optional directory for images of the result
-;;
-;; Without those variables, only error checking is tested.
+;; Checks `add-font-file!` with a font that is certainly not
+;; installed: the one in the "add-font-file" directory, which was
+;; generated for this test and has only boxes for A-Z and 0-9.
 
-(define file (getenv "PLT_ADD_FONT_FILE"))
-(define family (getenv "PLT_ADD_FONT_FAMILY"))
-(define out-dir (getenv "PLT_ADD_FONT_OUT"))
+(define-runtime-path file "add-font-file/RacketDrawTest-Regular.ttf")
+(define family "Racket Draw Test")
 
-(define probe "Efficient Extraction 0123456789")
+(define probe "EFFICIENT EXTRACTION 0123456789")
 (define bogus "no such family zz81")
 
 (define (width dc fam #:size [size 64])
@@ -30,7 +24,7 @@
           #t))
   w)
 
-;; Draws `probe` with `font` and returns the bitmap and its pixels
+;; Draws `probe` with `font` and returns the pixels
 (define (render font #:scale [scale 1.0] #:smoothing [smoothing 'smoothed])
   (define bm (make-bitmap 900 120))
   (define dc (new bitmap-dc% [bitmap bm]))
@@ -42,12 +36,7 @@
   (send dc draw-text probe 5 5)
   (define bstr (make-bytes (* 4 900 120)))
   (send bm get-argb-pixels 0 0 900 120 bstr)
-  (values bm bstr))
-
-(define (save bm name)
-  (when out-dir
-    (make-directory* out-dir)
-    (send bm save-file (build-path out-dir name) 'png)))
+  bstr)
 
 ;; A place that started before a file was added sees its fonts, and a
 ;; place can add a file that another place has added already
@@ -62,14 +51,14 @@
     (define dc (new bitmap-dc% [bitmap (make-bitmap 1 1)]))
     (define (width fam)
       (define-values (w h d a)
-        (send dc get-text-extent "Efficient Extraction"
+        (send dc get-text-extent "EFFICIENT EXTRACTION"
               (make-font #:face fam #:size 64 #:size-in-pixels? #t)
               #t))
       w)
     ;; measure before the file is added, so that this place has font
     ;; maps and caches to discard
     (place-channel-put ch (= (width family) (width bogus)))
-    (define file (place-channel-get ch))
+    (define file (bytes->path (place-channel-get ch)))
     (place-channel-put ch (list (not (= (width family) (width bogus)))
                                 (and (member family (get-face-list)) #t)
                                 (void? (add-font-file! file))))))
@@ -98,12 +87,7 @@
 ;; ----------------------------------------
 ;; A font that is not installed
 
-(cond
-  [(not (and file family))
-   (printf "skipping font checks: PLT_ADD_FONT_FILE and PLT_ADD_FONT_FAMILY are not set\n")]
-  [else
-   (printf "font file: ~a\nfamily: ~a\nsystem: ~a\n" file family (system-type))
-
+(let ()
    ;; A dc that measures text before the font is added, so that font
    ;; maps and per-dc caches exist when it is added
    (define dc (new bitmap-dc% [bitmap (make-bitmap 1 1)]))
@@ -117,9 +101,8 @@
    (define plain-w-before (plain-width dc))
    (define w-before (width dc family))
    (define w-bogus (width dc bogus))
-   (define-values (bm-before px-before) (render early-font))
-   (define-values (bm-bogus px-bogus) (render bogus-font))
-   (save bm-before "1-before.png")
+   (define px-before (render early-font))
+   (define px-bogus (render bogus-font))
 
    (define pl (dynamic-place (quote-module-path in-place) 'go))
    (place-channel-put pl family)
@@ -137,7 +120,6 @@
                "adding the same file again is allowed")
 
    (define w-after (width dc family))
-   (printf "width before ~a, after ~a, missing family ~a\n" w-before w-after w-bogus)
    (check-not-equal? w-after (width dc bogus)
                      "same dc: family now measures differently from a missing family")
    (check-not-equal? plain-w-before (plain-width dc)
@@ -153,7 +135,7 @@
    (check-equal? w-after (width new-dc family)
                  "new dc: family measures the same as in the old dc")
 
-   (place-channel-put pl file)
+   (place-channel-put pl (path->bytes file))
    (check-equal? (sync/timeout 120 pl) '(#t #t #t)
                  "other place: family resolves, is listed, and the file can be added again")
 
@@ -168,25 +150,17 @@
                         #:face [face family])
      (make-font #:face face #:size size #:weight weight #:smoothing smoothing
                 #:size-in-pixels? #t))
-   (define-values (bm-early px-early) (render early-font))
-   (define-values (bm-late px-late) (render (family-font)))
-   (define-values (bm-bogus2 px-bogus2) (render bogus-font))
-   (define-values (bm-bold px-bold) (render (family-font #:weight 'bold)))
-   (define-values (bm-bogus-bold px-bogus-bold)
-     (render (family-font #:face bogus #:weight 'bold)))
-   (define-values (bm-scaled px-scaled) (render (family-font #:size 40) #:scale 1.5))
-   (define-values (bm-scaled-bogus px-scaled-bogus)
-     (render (family-font #:face bogus #:size 40) #:scale 1.5))
-   (define-values (bm-unsmoothed px-unsmoothed)
+   (define px-early (render early-font))
+   (define px-late (render (family-font)))
+   (define px-bogus2 (render bogus-font))
+   (define px-bold (render (family-font #:weight 'bold)))
+   (define px-bogus-bold (render (family-font #:face bogus #:weight 'bold)))
+   (define px-scaled (render (family-font #:size 40) #:scale 1.5))
+   (define px-scaled-bogus (render (family-font #:face bogus #:size 40) #:scale 1.5))
+   (define px-unsmoothed
      (render (family-font #:smoothing 'unsmoothed) #:smoothing 'unsmoothed))
-   (define-values (bm-unsmoothed-bogus px-unsmoothed-bogus)
+   (define px-unsmoothed-bogus
      (render (family-font #:face bogus #:smoothing 'unsmoothed) #:smoothing 'unsmoothed))
-   (save bm-early "2-after-font-made-before.png")
-   (save bm-late "3-after-font-made-after.png")
-   (save bm-bogus2 "4-missing-family.png")
-   (save bm-bold "5-bold.png")
-   (save bm-scaled "6-scaled-dc.png")
-   (save bm-unsmoothed "7-unsmoothed.png")
 
    (check-true (equal? px-before px-bogus)
                "drawing before the add looked like a missing family")
@@ -232,11 +206,9 @@
      (send dc draw-text probe 10 10)
      (send dc end-page)
      (send dc end-doc)
-     (define size (file-size out-file))
-     (when out-dir
-       (copy-file out-file (build-path out-dir (string-append "8-output." suffix)) #t))
-     (delete-file out-file)
-     size)
+     (begin0
+       (file-size out-file)
+       (delete-file out-file)))
    (check-true (positive? (output-with (lambda (f) (new pdf-dc% [interactive #f] [output f]
                                                         [width 500] [height 120]))
                                        "pdf"))
@@ -248,4 +220,4 @@
    (check-true (positive? (output-with (lambda (f) (new svg-dc% [output f] [exists 'truncate]
                                                         [width 500] [height 120]))
                                        "svg"))
-               "svg-dc% output is produced")])
+               "svg-dc% output is produced"))
