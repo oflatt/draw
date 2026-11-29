@@ -113,11 +113,7 @@ jobs:
           ls -l
 
       - name: Test add-font-file!
-        run: |
-          export PLT_ADD_FONT_FILE="$RUNNER_TEMP/fonts/Lobster-Regular.ttf"
-          export PLT_ADD_FONT_FAMILY=Lobster
-          export PLT_ADD_FONT_OUT="$RUNNER_TEMP/add-font-out"
-          raco test draw-test/tests/racket/draw/add-font-file.rkt
+        run: raco test draw-test/tests/racket/draw/add-font-file.rkt
 
       - name: More font files (.otf, .ttc, variable, two-file family, pict)
         if: always()
@@ -148,11 +144,3 @@ jobs:
           raco link -u --root draw-doc
           raco scribble --htmls --dest "$RUNNER_TEMP/doc" +m draw-doc/scribblings/draw/draw.scrbl 2>&1 | tee "$RUNNER_TEMP/doc.log"
           grep -q "add-font-file" "$RUNNER_TEMP/doc/draw/Drawing_Functions.html"
-
-      - name: Upload rendered images
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: add-font-out-${{ strategy.job-index }}-${{ matrix.os }}
-          path: ${{ runner.temp }}/add-font-out
-          if-no-files-found: warn
