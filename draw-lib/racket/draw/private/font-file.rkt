@@ -10,7 +10,8 @@
 ;;
 ;;  * `font-map-add-registered-font!` tells one Pango font map about a
 ;;    registered file. "dc.rkt" applies it to every font map that
-;;    exists and to every one that it creates afterward.
+;;    exists and to every one that it creates afterward. Where a font
+;;    map cannot be told, "dc.rkt" discards its font maps instead.
 ;;
 ;; Windows: Pango's Win32 font map finds fonts through DirectWrite and
 ;; shapes text with them, but Cairo then draws through GDI. So the
@@ -41,8 +42,7 @@
 (define font-maps-see-registered-fonts-only-when-created?
   (eq? 'macosx (system-type)))
 
-;; A registration is the complete path plus whatever the platform
-;; needs to add the font to a font map
+;; A registration records a file that the platform accepted
 (struct registration (path))
 
 (define (fail who path why)

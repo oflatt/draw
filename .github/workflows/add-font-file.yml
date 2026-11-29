@@ -63,11 +63,6 @@ jobs:
       - name: Download a font that is not installed
         run: curl -fsSL -o "$RUNNER_TEMP/Lobster-Regular.ttf" https://github.com/google/fonts/raw/main/ofl/lobster/Lobster-Regular.ttf
 
-      - name: Diagnostics (Mac OS)
-        if: runner.os == 'macOS'
-        continue-on-error: true
-        run: racket .github/mac-diag.rkt "$RUNNER_TEMP/Lobster-Regular.ttf" Lobster
-
       - name: Test add-font-file!
         run: |
           export PLT_ADD_FONT_FILE="$RUNNER_TEMP/Lobster-Regular.ttf"
