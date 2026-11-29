@@ -74,10 +74,19 @@ jobs:
           variant: CS
           version: current
 
+      # Libraries that depend on `racket/draw` have to be recompiled, and
+      # the installation is not necessarily writable
+      - name: Compile to a separate directory
+        run: |
+          SEP=":"
+          if [ "$RUNNER_OS" = "Windows" ]; then SEP=";"; fi
+          echo "PLTCOMPILEDROOTS=${RUNNER_TEMP}/zo${SEP}same" >> "$GITHUB_ENV"
+
       - name: Use this checkout's draw-lib
         run: |
           raco link -u --root draw-lib
-          raco make -v draw-lib/racket/draw.rkt draw-test/tests/racket/draw/add-font-file.rkt .github/add-font-file/extra.rkt
+          raco make -v draw-lib/racket/draw.rkt draw-test/tests/racket/draw/add-font-file.rkt
+          raco make .github/add-font-file/deps.rkt .github/add-font-file/extra.rkt
           racket -e '(displayln (collection-file-path "dc.rkt" "racket" "draw" "private"))'
 
       - name: Versions
