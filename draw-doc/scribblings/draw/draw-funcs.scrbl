@@ -26,6 +26,36 @@ If @racket[all-variants?] is @racket[#f] (the default), then the
  includes a string for each available face in the family.}
 
 
+@defproc[(add-font-file! [path path-string?]) void?]{
+
+Makes the fonts in the file @racket[path] available for drawing in the
+ current Racket process, in addition to the fonts that are installed on
+ the system. The fonts are not installed, and they are not available to
+ other processes. Fonts cannot be removed once they are added. Adding
+ the same file a second time has no effect.
+
+After a file is added, its fonts can be used by name: a @racket[font%]
+ object with a matching face name draws with the added font, and
+ @racket[get-face-list] includes the added font's family. A
+ @racket[font%] object refers to its face only by name, so a font object
+ that was created before its face was added draws with the added font
+ afterward. Text that was drawn or measured before the font was added
+ is not updated, however, so add font files before measuring text with
+ them.
+
+Common font-file formats such as TrueType (@filepath{.ttf} and
+ @filepath{.ttc}) and OpenType (@filepath{.otf}) are supported on all
+ platforms; support for other formats depends on the platform.
+
+An @racket[exn:fail:filesystem] exception is raised if @racket[path]
+ does not exist, an @racket[exn:fail] exception is raised if the file
+ cannot be loaded as a font, and an @racket[exn:fail:unsupported]
+ exception is raised on Windows if the available version of Pango is
+ older than 1.56.
+
+@history[#:added "1.27"]}
+
+
 @defproc[(get-family-builtin-face [family (or/c 'default 'decorative 'roman 'script 
                                                 'swiss 'modern 'symbol 'system)])
          string?]{

@@ -22,13 +22,16 @@
          "point.rkt"
          "transform.rkt"
          "local.rkt"
-         "emoji.rkt")
+         "emoji.rkt"
+         "font-file.rkt"
+         (only-in ffi/file security-guard-check-file))
 
 (provide dc-mixin
          dc-backend<%>
          default-dc-backend%
          do-set-pen!
          do-set-brush!
+         add-font-file!
          (protect-out set-font-map-init-hook!))
 
 (define-local-member-name
@@ -258,13 +261,61 @@
 ;; a cache for the hash-table lookup.
 (define font-maps (make-vector 8 #f))
 
+(define (for-each-font-map proc)
+  (for ([e (in-vector font-maps)])
+    (cond
+      [(not e) (void)]
+      [(vector? e)
+       (for ([fm (in-hash-values (vector-ref e 2))])
+         (proc fm))]
+      [else (proc e)])))
+
 ;; This hook is used for Mac OS control font access:
 (define font-map-init-hook void)
 (define (set-font-map-init-hook! proc)
   (set! font-map-init-hook proc)
-  (for ([e (in-vector font-maps)])
-    (when e
-      (font-map-init-hook e))))
+  (for-each-font-map proc))
+
+;; Font files added with `add-font-file!`, most recent first; see
+;; "font-file.rkt". Each is added to every font map, including the
+;; ones that are created later.
+(define font-file-registrations '())
+(define added-font-files (make-hash)) ; complete path -> #t
+
+(define (install-font-files! fm)
+  (for ([reg (in-list (reverse font-file-registrations))])
+    (font-map-add-registered-font! fm reg)))
+
+(define (add-font-file! path-in)
+  (define who 'add-font-file!)
+  (unless (path-string? path-in)
+    (raise-argument-error who "path-string?" path-in))
+  (define path (simplify-path (path->complete-path path-in)))
+  (security-guard-check-file who path '(read))
+  (unless (file-exists? path)
+    (raise (exn:fail:filesystem
+            (format "~a: file not found\n  path: ~a" who path)
+            (current-continuation-marks))))
+  (define reg
+    (call-as-atomic
+     (lambda ()
+       (and (not (hash-ref added-font-files path #f))
+            (let ([reg (register-font-file! who path)])
+              (hash-set! added-font-files path #t)
+              (set! font-file-registrations (cons reg font-file-registrations))
+              reg)))))
+  (when reg
+    (define ok? #t)
+    (define (add! fm)
+      (unless (font-map-add-registered-font! fm reg)
+        (set! ok? #f)))
+    (for-each-font-map add!)
+    ;; The default font map is the one that `get-face-list` consults:
+    (add! (pango_cairo_font_map_get_default))
+    (unless ok?
+      (raise (exn:fail
+              (format "~a: could not load font file\n  path: ~a" who path)
+              (current-continuation-marks))))))
 
 (define UNALIGNED-INDEX 4)
 (define multi-font-map-boundary
@@ -1481,7 +1532,9 @@
 		 (vector-ref fmv 0))
 	    (let* ([fm (hash-ref (vector-ref fmv 2) xform #f)]
 		   [new-fm (or fm
-			       (pango_cairo_font_map_new))])
+			       (let ([fm (pango_cairo_font_map_new)])
+                                 (install-font-files! fm)
+                                 fm))])
 	      (vector-set! fmv 0 new-fm)
 	      (vector-set! fmv 1 xform)
 	      (unless fm
@@ -1500,6 +1553,7 @@
 	 [else
 	  (define fm (pango_cairo_font_map_new))
           (font-map-init-hook fm)
+          (install-font-files! fm)
 	  (vector-set! font-maps smoothing-index fm)
 	  fm])]))
 
