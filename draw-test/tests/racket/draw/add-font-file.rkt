@@ -152,7 +152,9 @@
    ;; whether bold is synthesized for a regular-only family depends on
    ;; the platform, so don't require it to differ from regular
    (check "bold draws with the added font"
-          (not (equal? px-bold px-bogus2)))
+          (let-values ([(bm px-bogus-bold)
+                        (render (make-font #:face bogus #:size 60 #:weight 'bold #:size-in-pixels? #t))])
+            (not (equal? px-bold px-bogus-bold))))
    (check "scaled dc draws with the added font"
           (not (equal? px-scaled px-scaled-bogus)))
    (check "unsmoothed drawing uses the added font"
