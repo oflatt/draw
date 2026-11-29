@@ -1,6 +1,6 @@
 name: add-font-file
 
-# Checks `add-font-file!` on each platform with a font that is not
+# Checks `add-font-file!` on each platform with fonts that are not
 # installed on the runner.
 
 on:
@@ -23,6 +23,9 @@ jobs:
           - name: Mac OS (arm64)
             os: macos-latest
             arch: arm64
+          - name: Mac OS (x64)
+            os: macos-15-intel
+            arch: x64
           - name: Linux (Ubuntu 22.04, system Pango)
             os: ubuntu-22.04
             arch: x64
@@ -50,9 +53,19 @@ jobs:
         run: |
           SUDO=$(command -v sudo || true)
           $SUDO apt-get update
-          $SUDO apt-get install -y ca-certificates curl git fontconfig fonts-dejavu-core libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libfontconfig1
+          $SUDO apt-get install -y ca-certificates curl git fontconfig fonts-dejavu-core libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libfontconfig1 python3 python3-fonttools xvfb xauth
           $SUDO apt-get install -y libjpeg-turbo8 || $SUDO apt-get install -y libjpeg62-turbo
           $SUDO apt-get install -y libpng16-16 || $SUDO apt-get install -y libpng16-16t64
+          $SUDO apt-get install -y libgtk-3-0 || $SUDO apt-get install -y libgtk-3-0t64
+
+      - uses: actions/setup-python@v5
+        if: runner.os != 'Linux'
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools (Windows and Mac OS)
+        if: runner.os != 'Linux'
+        run: python -m pip install fonttools
 
       - uses: Bogdanp/setup-racket@v1.15
         with:
@@ -64,7 +77,7 @@ jobs:
       - name: Use this checkout's draw-lib
         run: |
           raco link -u --root draw-lib
-          raco make -v draw-lib/racket/draw.rkt draw-test/tests/racket/draw/add-font-file.rkt
+          raco make -v draw-lib/racket/draw.rkt draw-test/tests/racket/draw/add-font-file.rkt .github/add-font-file/extra.rkt
           racket -e '(displayln (collection-file-path "dc.rkt" "racket" "draw" "private"))'
 
       - name: Versions
@@ -73,18 +86,59 @@ jobs:
           racket -e '(require racket/draw/unsafe/pango) (printf "Pango ~a\n" (pango_version))'
           racket -e '(require racket/draw/unsafe/pango) (printf "pango_font_map_add_font_file available: ~a\n" (and pango_font_map_add_font_file #t))'
 
-      - name: Download a font that is not installed
-        run: curl -fsSL -o "$RUNNER_TEMP/Lobster-Regular.ttf" https://github.com/google/fonts/raw/main/ofl/lobster/Lobster-Regular.ttf
+      - name: Download fonts that are not installed
+        run: |
+          mkdir -p "$RUNNER_TEMP/fonts" "$RUNNER_TEMP/ttc-src"
+          cd "$RUNNER_TEMP/fonts"
+          G=https://github.com/google/fonts/raw/main/ofl
+          curl -fsSL -o Lobster-Regular.ttf $G/lobster/Lobster-Regular.ttf
+          curl -fsSL -o CrimsonText-Regular.ttf $G/crimsontext/CrimsonText-Regular.ttf
+          curl -fsSL -o CrimsonText-Bold.ttf $G/crimsontext/CrimsonText-Bold.ttf
+          curl -fsSL -o Oswald.ttf "$G/oswald/Oswald%5Bwght%5D.ttf"
+          curl -fsSL -o SourceSerif4-Regular.otf https://github.com/adobe-fonts/source-serif/raw/release/OTF/SourceSerif4-Regular.otf
+          curl -fsSL -o ../ttc-src/Pacifico-Regular.ttf $G/pacifico/Pacifico-Regular.ttf
+          curl -fsSL -o ../ttc-src/Bangers-Regular.ttf $G/bangers/Bangers-Regular.ttf
+          PY=python3
+          if [ "$RUNNER_OS" != "Linux" ]; then PY=python; fi
+          $PY -c "from fontTools.ttLib import TTFont, TTCollection; c = TTCollection(); c.fonts = [TTFont('../ttc-src/Pacifico-Regular.ttf'), TTFont('../ttc-src/Bangers-Regular.ttf')]; c.save('two.ttc')"
+          ls -l
 
       - name: Test add-font-file!
         run: |
-          export PLT_ADD_FONT_FILE="$RUNNER_TEMP/Lobster-Regular.ttf"
+          export PLT_ADD_FONT_FILE="$RUNNER_TEMP/fonts/Lobster-Regular.ttf"
           export PLT_ADD_FONT_FAMILY=Lobster
           export PLT_ADD_FONT_OUT="$RUNNER_TEMP/add-font-out"
-          racket draw-test/tests/racket/draw/add-font-file.rkt
+          raco test draw-test/tests/racket/draw/add-font-file.rkt
 
-      - name: Existing font tests
-        run: raco test draw-test/tests/racket/draw/font.rkt draw-test/tests/racket/draw/font-maps.rkt
+      - name: More font files (.otf, .ttc, variable, two-file family, pict)
+        if: always()
+        run: |
+          export PLT_ADD_FONT_DIR="$RUNNER_TEMP/fonts"
+          raco test .github/add-font-file/extra.rkt
+
+      - name: More font files, with the GUI library
+        if: always()
+        run: |
+          export PLT_ADD_FONT_DIR="$RUNNER_TEMP/fonts"
+          export PLT_ADD_FONT_GUI=1
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a raco test .github/add-font-file/extra.rkt
+          else
+            raco test .github/add-font-file/extra.rkt
+          fi
+
+      - name: Existing tests that need no GUI
+        if: always()
+        run: |
+          cd draw-test/tests/racket/draw
+          raco test font.rkt font-maps.rkt record-dc.rkt parallel.rkt color.rkt clip-check.rkt unsafe-draw.rkt
+
+      - name: Build the documentation
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          raco link -u --root draw-doc
+          raco scribble --htmls --dest "$RUNNER_TEMP/doc" +m draw-doc/scribblings/draw/draw.scrbl 2>&1 | tee "$RUNNER_TEMP/doc.log"
+          grep -q "add-font-file" "$RUNNER_TEMP/doc/draw/Drawing_Functions.html"
 
       - name: Upload rendered images
         if: always()
