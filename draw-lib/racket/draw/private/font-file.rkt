@@ -27,21 +27,23 @@
 ;; Mac OS: Pango's CoreText font map does not implement
 ;; `pango_font_map_add_font_file`, and it enumerates the available
 ;; fonts just once, when it is created. Registering the file with
-;; CoreText at process scope makes it available to font maps created
-;; later; for a font map that already exists, the hook that our Pango
-;; patch adds, `pango_core_text_add_family_for_font_descriptors`, adds
-;; each family in the file.
+;; CoreText at process scope makes it available to font maps that are
+;; created afterward, and there is no way to tell an existing font map
+;; about it, so "dc.rkt" discards its font maps when a file is added.
 (require ffi/unsafe
          ffi/winapi
-         racket/list
          "../unsafe/pango.rkt")
 
 (provide register-font-file!
-         font-map-add-registered-font!)
+         font-map-add-registered-font!
+         font-maps-see-registered-fonts-only-when-created?)
+
+(define font-maps-see-registered-fonts-only-when-created?
+  (eq? 'macosx (system-type)))
 
 ;; A registration is the complete path plus whatever the platform
 ;; needs to add the font to a font map
-(struct registration (path families))
+(struct registration (path))
 
 (define (fail who path why)
   (raise (exn:fail (format "~a: could not load font file\n  path: ~a\n  reason: ~a"
@@ -91,9 +93,7 @@
 ;; Mac OS
 
 (define kCTFontManagerScopeProcess 1)
-(define kCFStringEncodingUTF8 #x08000100)
 
-;; Returns a list of `(cons family-name vector-of-font-descriptors)`
 (define (register-with-core-text! who path)
   (define cf-lib (ffi-lib "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"))
   (define ct-lib (ffi-lib "/System/Library/Frameworks/CoreText.framework/CoreText"))
@@ -103,48 +103,24 @@
     (cf 'CFURLCreateFromFileSystemRepresentation (_fun _pointer _bytes _long _bool -> _pointer)))
   (define CFRelease (cf 'CFRelease (_fun _pointer -> _void)))
   (define CFArrayGetCount (cf 'CFArrayGetCount (_fun _pointer -> _long)))
-  (define CFArrayGetValueAtIndex (cf 'CFArrayGetValueAtIndex (_fun _pointer _long -> _pointer)))
-  (define CFStringGetMaximumSizeForEncoding
-    (cf 'CFStringGetMaximumSizeForEncoding (_fun _long _uint32 -> _long)))
-  (define CFStringGetLength (cf 'CFStringGetLength (_fun _pointer -> _long)))
-  (define CFStringGetCString
-    (cf 'CFStringGetCString (_fun _pointer _pointer _long _uint32 -> _bool)))
   (define CTFontManagerRegisterFontsForURL
     (ct 'CTFontManagerRegisterFontsForURL (_fun _pointer _int _pointer -> _bool)))
   (define CTFontManagerCreateFontDescriptorsFromURL
     (ct 'CTFontManagerCreateFontDescriptorsFromURL (_fun _pointer -> _pointer)))
-  (define CTFontDescriptorCopyAttribute
-    (ct 'CTFontDescriptorCopyAttribute (_fun _pointer _pointer -> _pointer)))
-  (define kCTFontFamilyNameAttribute (ct 'kCTFontFamilyNameAttribute _pointer))
-  (define (cfstring->string s)
-    (define len (add1 (CFStringGetMaximumSizeForEncoding (CFStringGetLength s)
-                                                         kCFStringEncodingUTF8)))
-    (define buf (make-bytes len 0))
-    (and (CFStringGetCString s buf len kCFStringEncodingUTF8)
-         (bytes->string/utf-8 (car (regexp-match #rx#"^[^\0]*" buf)) #\?)))
   (define bstr (path->bytes path))
   (define url (CFURLCreateFromFileSystemRepresentation #f bstr (bytes-length bstr) #f))
   (unless url (fail who path "could not be converted to a URL"))
-  ;; The result is ignored, because registration fails for a file that
-  ;; is already registered, and that is fine. A file that is not a font
-  ;; has no font descriptors, which is detected below.
-  (void (CTFontManagerRegisterFontsForURL url kCTFontManagerScopeProcess #f))
-  ;; The array and its descriptors are never released, since the
-  ;; descriptors are handed to font maps for as long as the process runs
+  ;; Registration reports failure for a file that is already
+  ;; registered, which is fine, so whether the file is a font is
+  ;; determined by whether it has any font descriptors
   (define descs (CTFontManagerCreateFontDescriptorsFromURL url))
+  (define font? (and descs (positive? (CFArrayGetCount descs))))
+  (when descs (CFRelease descs))
+  (when font?
+    (void (CTFontManagerRegisterFontsForURL url kCTFontManagerScopeProcess #f)))
   (CFRelease url)
-  (unless (and descs (positive? (CFArrayGetCount descs)))
-    (fail who path "not accepted as a font by the operating system"))
-  (define named-descs
-    (for/list ([i (in-range (CFArrayGetCount descs))])
-      (define desc (CFArrayGetValueAtIndex descs i))
-      (define name-ref (CTFontDescriptorCopyAttribute desc kCTFontFamilyNameAttribute))
-      (define name (and name-ref (cfstring->string name-ref)))
-      (when name-ref (CFRelease name-ref))
-      (cons name desc)))
-  (for/list ([group (in-list (group-by car (filter car named-descs)))])
-    (cons (car (car group))
-          (list->vector (map cdr group)))))
+  (unless font?
+    (fail who path "not accepted as a font by the operating system")))
 
 ;; ----------------------------------------
 
@@ -154,24 +130,20 @@
     [(windows)
      (unless pango_font_map_add_font_file (unsupported who))
      (register-with-gdi! who path)
-     (registration path #f)]
+     (registration path)]
     [(macosx)
-     (registration path (register-with-core-text! who path))]
+     (register-with-core-text! who path)
+     (registration path)]
     [else
      (unless pango_font_map_add_font_file
        (fontconfig-add-file! who path))
-     (registration path #f)]))
+     (registration path)]))
 
 ;; Returns #f if the font map rejects the file
 (define (font-map-add-registered-font! fm reg)
   (case (system-type)
     [(macosx)
-     (for ([fam (in-list (registration-families reg))])
-       (pango_core_text_add_family_for_font_descriptors fm
-                                                        (car fam)
-                                                        (vector-length (cdr fam))
-                                                        (cdr fam)))
-     (pango_font_map_changed fm)
+     ;; a font map finds registered fonts when it is created
      #t]
     [else
      (cond

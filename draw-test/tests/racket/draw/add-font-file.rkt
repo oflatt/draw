@@ -85,6 +85,11 @@
    (define early-font (make-font #:face family #:size 60 #:size-in-pixels? #t))
    (define bogus-font (make-font #:face bogus #:size 60 #:size-in-pixels? #t))
 
+   ;; measured without `combine?`, which uses a per-dc cache of sizes
+   (define (plain-width dc)
+     (define-values (w h d a) (send dc get-text-extent probe early-font))
+     w)
+   (define plain-w-before (plain-width dc))
    (define w-before (width dc family))
    (define w-bogus (width dc bogus))
    (define-values (bm-before px-before) (render early-font))
@@ -105,6 +110,8 @@
    (printf "width before ~a, after ~a, missing family ~a\n" w-before w-after w-bogus)
    (check "same dc: family now measures differently from a missing family"
           (not (= w-after (width dc bogus))))
+   (check "same dc: cached sizes for uncombined text are not reused"
+          (not (= plain-w-before (plain-width dc))))
    (check "same dc: a size that was never measured resolves, too"
           (not (= (width dc family #:size 37) (width dc bogus #:size 37))))
    (check "family is listed by get-face-list"

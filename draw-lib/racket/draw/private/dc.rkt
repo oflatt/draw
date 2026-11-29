@@ -280,6 +280,20 @@
 ;; "font-file.rkt". Each is added to every font map, including the
 ;; ones that are created later.
 (define font-file-registrations '())
+
+;; Incremented when a font file is added. A dc caches Pango contexts,
+;; layouts, and text sizes that were computed with the fonts that
+;; existed at the time, so each dc discards those when the generation
+;; changes.
+(define font-generation 0)
+
+;; For a platform where an existing font map cannot be told about a new
+;; font: forget the font maps, so that new ones are created on demand
+(define (discard-font-maps!)
+  (for ([i (in-range (vector-length font-maps))])
+    (vector-set! font-maps i #f))
+  ;; The default font map is the one that `get-face-list` consults:
+  (pango_cairo_font_map_set_default (pango_cairo_font_map_new)))
 (define added-font-files (make-hash)) ; complete path -> #t
 
 (define (install-font-files! fm)
@@ -309,9 +323,14 @@
     (define (add! fm)
       (unless (font-map-add-registered-font! fm reg)
         (set! ok? #f)))
-    (for-each-font-map add!)
-    ;; The default font map is the one that `get-face-list` consults:
-    (add! (pango_cairo_font_map_get_default))
+    (cond
+      [font-maps-see-registered-fonts-only-when-created?
+       (discard-font-maps!)]
+      [else
+       (for-each-font-map add!)
+       ;; The default font map is the one that `get-face-list` consults:
+       (add! (pango_cairo_font_map_get_default))])
+    (set! font-generation (add1 font-generation))
     (unless ok?
       (raise (exn:fail
               (format "~a: could not load font file\n  path: ~a" who path)
@@ -390,6 +409,7 @@
     ;; pango contexts, one per smoothing kind:
     (define contexts (make-vector (vector-length font-maps) #f))
     (define desc-layoutss (make-vector (vector-length font-maps) #f))
+    (define seen-font-generation font-generation)
 
     (define pen (send the-pen-list find-or-create-pen "black" 1 'solid))
     (define brush (send the-brush-list find-or-create-brush "white" 'solid))
@@ -1437,7 +1457,16 @@
     (define size-cache (make-weak-hasheq))
     (define effective-scale-font-cached? #t)
 
+    ;; Discards everything that was computed before a font file was added
+    (define/private (check-font-generation)
+      (unless (eqv? seen-font-generation font-generation)
+        (set! seen-font-generation font-generation)
+        (set! contexts (make-vector (vector-length font-maps) #f))
+        (set! desc-layoutss (make-vector (vector-length font-maps) #f))
+        (set! size-cache (make-weak-hasheq))))
+
     (define/private (get-size-cache desc)
+      (check-font-generation)
       (or (hash-ref size-cache desc #f)
           (let ([h (make-hasheq)])
             (hash-set! size-cache desc h)
@@ -1505,6 +1534,7 @@
            [(unaligned) UNALIGNED-INDEX])))
 
     (define/private (get-context cr smoothing-index font xform)
+      (check-font-generation)
       (or (let ([c (vector-ref contexts smoothing-index)])
             (and c
                  (begin
