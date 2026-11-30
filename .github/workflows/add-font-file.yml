@@ -219,7 +219,7 @@ jobs:
           racket -e '(displayln (collection-file-path "dc.rkt" "racket" "draw" "private"))'
           racket -e '(require racket/draw/unsafe/pango) (printf "Pango ~a\n" (pango_version))'
           # the GUI library loads its platform layer dynamically
-          raco setup --no-docs --no-launcher --pkgs gui-lib
+          raco setup --no-docs --no-launcher --no-install --no-post-install --pkgs gui-lib
 
       - name: Render the talk both ways and compare
         run: |

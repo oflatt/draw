@@ -32,9 +32,9 @@ echo "=== 2. no font file anywhere (the talk should refuse to start)"
 (cd "$WORK/api" && PANGOCAIRO_BACKEND=${TALK_BACKEND:-} $RUN racket talk.rhm $ARGS -o ../none.pdf 2>&1 | head -4)
 if [ -s "$WORK/none.pdf" ]; then echo "UNEXPECTED: rendered without the font"; NEG=fail; else echo "no PDF, as expected"; NEG=ok; fi
 
-echo "=== 3. add-font-file! before the talk is loaded"
+echo "=== 3. add-font-file! for that font and the talk's bundled fonts, before the talk is loaded"
 (cd "$WORK/api" && TALK_FONT="$FONT" PANGOCAIRO_BACKEND=${TALK_BACKEND:-} $RUN racket \
-   -e '(require racket/draw) (add-font-file! (getenv "TALK_FONT"))' \
+   -e '(require racket/draw) (add-font-file! (getenv "TALK_FONT")) (for ([f (in-list (directory-list "slidehelpers/fonts" #:build? #t))]) (when (regexp-match? #rx"[.](ttf|otf)$" (path->string f)) (add-font-file! f)))' \
    -u talk.rhm $ARGS -o ../api.pdf); echo "exit $?"
 
 echo "=== compare"
