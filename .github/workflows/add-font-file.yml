@@ -200,7 +200,7 @@ jobs:
           version: current
 
       - name: Install Rhombus
-        run: raco pkg install --auto --no-docs --skip-installed rhombus-lib rhombus-pict-lib rhombus-draw-lib rhombus-slideshow-lib
+        run: raco pkg install --auto --no-docs --skip-installed rhombus-lib rhombus-pict-lib rhombus-draw-lib rhombus-slideshow-lib rhombus-logo-lib
 
       # Libraries that depend on `racket/draw` are recompiled in place
       # here; a separate compiled-file root does not work for Rhombus
