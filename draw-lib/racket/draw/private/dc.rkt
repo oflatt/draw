@@ -269,13 +269,6 @@
 
 ;; Font maps are discarded when a font file is added; see "font-file.rkt"
 (define font-maps-generation 0)
-(define (check-font-maps-generation!)
-  (define gen (font-file-generation))
-  (unless (eqv? gen font-maps-generation)
-    (set! font-maps-generation gen)
-    (for ([i (in-range (vector-length font-maps))])
-      (vector-set! font-maps i #f)))
-  gen)
 
 (define UNALIGNED-INDEX 4)
 (define multi-font-map-boundary
@@ -1398,19 +1391,24 @@
     (define size-cache (make-weak-hasheq))
     (define effective-scale-font-cached? #t)
 
-    ;; Contexts, layouts, and sizes were computed with the fonts that
-    ;; were available at the time, so they are discarded when a font
-    ;; file is added
+    ;; Font maps, and the contexts, layouts, and sizes that were
+    ;; computed with them, are discarded when a font file is added.
+    ;; This check is needed before using any of those.
     (define/private (check-font-generation)
-      (define gen (check-font-maps-generation!))
-      (unless (eqv? seen-font-generation gen)
-        (set! seen-font-generation gen)
-        (set! contexts (make-vector (vector-length font-maps) #f))
-        (set! desc-layoutss (make-vector (vector-length font-maps) #f))
-        (set! size-cache (make-weak-hasheq))))
+      (unless (eqv? (font-file-generation) seen-font-generation)
+        (start-atomic)
+        (let ([gen (font-file-generation)])
+          (unless (eqv? gen font-maps-generation)
+            (for ([i (in-range (vector-length font-maps))])
+              (vector-set! font-maps i #f))
+            (set! font-maps-generation gen))
+          (set! contexts (make-vector (vector-length font-maps) #f))
+          (set! desc-layoutss (make-vector (vector-length font-maps) #f))
+          (set! size-cache (make-weak-hasheq))
+          (set! seen-font-generation gen))
+        (end-atomic)))
 
     (define/private (get-size-cache desc)
-      (check-font-generation)
       (or (hash-ref size-cache desc #f)
           (let ([h (make-hasheq)])
             (hash-set! size-cache desc h)
@@ -1430,6 +1428,7 @@
                                  [any? [combine-mode #f]]
                                  [exact-nonnegative-integer? [offset 0]])
       (check-ok 'get-text-extent)
+      (check-font-generation)
       (let ([use-font (or use-font font)]
             [combine-mode (if (and (eq? combine-mode 'grapheme)
                                    (= (string-length s) (string-grapheme-count s)))
@@ -1507,8 +1506,8 @@
 	    (let* ([fm (hash-ref (vector-ref fmv 2) xform #f)]
 		   [new-fm (or fm
 			       (let ([fm (pango_cairo_font_map_new)])
-                                 (install-font-files! fm)
-                                 fm))])
+				 (install-font-files! fm)
+				 fm))])
 	      (vector-set! fmv 0 new-fm)
 	      (vector-set! fmv 1 xform)
 	      (unless fm
@@ -2190,6 +2189,7 @@
         tmp-bm))
 
     (def/public (glyph-exists? [char? c])
+      (check-font-generation)
       (and
        (not (eqv? c #\uFFFF))
        (not (eqv? c #\uFFFE))

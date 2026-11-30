@@ -88,12 +88,12 @@
      (define _CFIndex _long)
      (define kCTFontManagerScopeProcess 1)
      (define-cf CFURLCreateFromFileSystemRepresentation
-       (_fun (_pointer = #f) _bytes _CFIndex _bool -> _pointer))
+       (_fun (_pointer = #f) _bytes _CFIndex _stdbool -> _pointer))
      (define-cf CFRelease (_fun _pointer -> _void))
      (define-cf CFArrayGetCount (_fun _pointer -> _CFIndex))
      (define-ct CTFontManagerCreateFontDescriptorsFromURL (_fun _pointer -> _pointer))
      (define-ct CTFontManagerRegisterFontsForURL
-       (_fun _pointer _int (_pointer = #f) -> _bool))
+       (_fun _pointer _int (_pointer = #f) -> _stdbool))
      (values
       (lambda (who path)
         (define bstr (path->bytes path))
@@ -148,7 +148,22 @@
 ;; This place's view of the list, as complete paths with the most
 ;; recent first, and the key that follows the ones it has seen
 (define added-font-files '())
+(define added-count 0)
 (define next-key (font-file-key 0))
+
+;; One more process global points to a count of the added files, so
+;; that checking for a file added by another place is just a memory
+;; read. A place that adds a file sets the count to the number of
+;; files that it has seen, so the count can be briefly too low when
+;; places add files at the same time, but it is never left that way;
+;; see `publish-font-file!`.
+(define shared-count
+  (let ([p (malloc _intptr 'raw)])
+    (ptr-set! p _intptr 0)
+    (let ([old-p (register-process-global #"racket/draw:font-file-count" p)])
+      (cond
+        [old-p (free p) old-p]
+        [else p]))))
 
 ;; Incremented when this place's view of the list changes
 (define generation 0)
@@ -171,7 +186,8 @@
 
 (define (saw-font-file! path)
   (set! added-font-files (cons path added-font-files))
-  (set! next-key (font-file-key (length added-font-files))))
+  (set! added-count (add1 added-count))
+  (set! next-key (font-file-key added-count)))
 
 ;; Returns #t if another place has added a file
 (define (saw-new-font-files?)
@@ -186,11 +202,21 @@
   (define p (path->global path))
   (let loop ()
     (cond
-      [(register-process-global next-key p)
+      [(not (register-process-global next-key p))
+       (saw-font-file! path)]
+      [else
        ;; another place claimed that key first
        (saw-new-font-files?)
-       (loop)]
-      [else (saw-font-file! path)])))
+       (if (member path added-font-files)
+           (free p)
+           (loop))]))
+  ;; If another place added a file at the same time, then it may have
+  ;; set a larger count already; checking for more files after setting
+  ;; the count ensures that the last place to set it has seen them all
+  (let loop ()
+    (ptr-set! shared-count _intptr added-count)
+    (when (saw-new-font-files?)
+      (loop))))
 
 ;; Adds each file to a font map that was just created
 (define (install-font-files! fm)
@@ -208,13 +234,13 @@
 
 ;; Returns a number that changes when a font file is added, in which
 ;; case existing font maps and anything computed with them must be
-;; discarded. This is called for each text operation, so the check for
-;; files added by other places is a single lookup.
+;; discarded. This is called for each text operation.
 (define (font-file-generation)
-  (start-atomic)
-  (when (saw-new-font-files?)
-    (start-generation!))
-  (end-atomic)
+  (unless (eqv? added-count (ptr-ref shared-count _intptr))
+    (start-atomic)
+    (when (saw-new-font-files?)
+      (start-generation!))
+    (end-atomic))
   generation)
 
 (define (add-font-file! path-in)

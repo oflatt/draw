@@ -64,8 +64,14 @@
 
 (define substitute-fonts? (memq (system-type) '(macosx windows)))
 (define substitute-mapping (make-hasheq))
+(define substitute-generation 0) ; see "font-file.rkt"
 
 (define (install-alternate-face ch layout font desc attrs context)
+  ;; an added font file might supply a character that was not found before
+  (let ([gen (font-file-generation)])
+    (unless (eqv? gen substitute-generation)
+      (set! substitute-generation gen)
+      (hash-clear! substitute-mapping)))
   (or
    (for/or ([face (in-list 
                    (let ([v (hash-ref substitute-mapping (char->integer ch) #f)])
