@@ -202,11 +202,15 @@ jobs:
       - name: Install Rhombus
         run: raco pkg install --auto --no-docs --skip-installed rhombus-lib rhombus-pict-lib rhombus-draw-lib rhombus-slideshow-lib
 
-      - name: Compile to a separate directory
+      # Libraries that depend on `racket/draw` are recompiled in place
+      # here; a separate compiled-file root does not work for Rhombus
+      - name: Make the installation writable
         run: |
-          SEP=":"
-          if [ "$RUNNER_OS" = "Windows" ]; then SEP=";"; echo "TALK_BACKEND=win32" >> "$GITHUB_ENV"; fi
-          echo "PLTCOMPILEDROOTS=${RUNNER_TEMP}/zo${SEP}same" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = "Windows" ]; then echo "TALK_BACKEND=win32" >> "$GITHUB_ENV"; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            SUDO=$(command -v sudo || true)
+            $SUDO chmod -R a+w "$(racket -e '(display (path->string (simplify-path (build-path (find-system-path (quote collects-dir)) (quote up)))))')"
+          fi
 
       - name: Use this checkout's draw-lib
         run: |
