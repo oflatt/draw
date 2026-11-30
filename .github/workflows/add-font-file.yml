@@ -144,3 +144,78 @@ jobs:
           raco link -u --root draw-doc
           raco scribble --htmls --dest "$RUNNER_TEMP/doc" +m draw-doc/scribblings/draw/draw.scrbl 2>&1 | tee "$RUNNER_TEMP/doc.log"
           grep -q "add-font-file" "$RUNNER_TEMP/doc/draw/Drawing_Functions.html"
+
+  # Renders a real Rhombus slideshow talk with a typeface that is not
+  # installed, through the talk's own loader and through `add-font-file!`
+  talk:
+    name: Talk, ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            arch: x64
+          - name: Mac OS (arm64)
+            os: macos-latest
+            arch: arm64
+          - name: Linux (Ubuntu 24.04, Pango 1.52)
+            os: ubuntu-24.04
+            arch: x64
+          - name: Linux (Debian unstable container, newest Pango)
+            os: ubuntu-latest
+            arch: x64
+            container: debian:sid
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: oflatt/talks
+          path: talks
+
+      - name: Install libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          SUDO=$(command -v sudo || true)
+          $SUDO apt-get update
+          $SUDO apt-get install -y ca-certificates curl git fontconfig fonts-dejavu-core libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libfontconfig1 python3 xvfb xauth poppler-utils
+          $SUDO apt-get install -y libjpeg-turbo8 || $SUDO apt-get install -y libjpeg62-turbo
+          $SUDO apt-get install -y libpng16-16 || $SUDO apt-get install -y libpng16-16t64
+          $SUDO apt-get install -y libgtk-3-0 || $SUDO apt-get install -y libgtk-3-0t64
+
+      - name: Install poppler (Mac OS)
+        if: runner.os == 'macOS'
+        run: brew install poppler
+
+      - uses: Bogdanp/setup-racket@v1.15
+        with:
+          architecture: ${{ matrix.arch }}
+          distribution: full
+          variant: CS
+          version: current
+
+      - name: Install Rhombus
+        run: raco pkg install --auto --no-docs --skip-installed rhombus-lib rhombus-pict-lib rhombus-draw-lib rhombus-slideshow-lib
+
+      - name: Compile to a separate directory
+        run: |
+          SEP=":"
+          if [ "$RUNNER_OS" = "Windows" ]; then SEP=";"; echo "TALK_BACKEND=win32" >> "$GITHUB_ENV"; fi
+          echo "PLTCOMPILEDROOTS=${RUNNER_TEMP}/zo${SEP}same" >> "$GITHUB_ENV"
+
+      - name: Use this checkout's draw-lib
+        run: |
+          raco link -u --root draw-lib
+          raco make -v draw-lib/racket/draw.rkt
+          racket -e '(displayln (collection-file-path "dc.rkt" "racket" "draw" "private"))'
+          racket -e '(require racket/draw/unsafe/pango) (printf "Pango ~a\n" (pango_version))'
+
+      - name: Render the talk both ways and compare
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/Lobster-Regular.ttf" https://github.com/google/fonts/raw/main/ofl/lobster/Lobster-Regular.ttf
+          bash .github/add-font-file/talk-test.sh "$PWD/talks/2026-general-exam" "$RUNNER_TEMP/Lobster-Regular.ttf" Lobster "$RUNNER_TEMP/talkwork"
