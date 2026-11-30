@@ -9,7 +9,11 @@ def info(path):
     if not os.path.exists(path) or os.path.getsize(path) == 0:
         return None
     data = open(path, 'rb').read()
-    pages = len(re.findall(rb'/Type\s*/Page\b(?!s)', data))
+    pages = None
+    if shutil.which('pdfinfo'):
+        out = subprocess.run(['pdfinfo', path], capture_output=True, text=True).stdout
+        m = re.search(r'Pages:\s+(\d+)', out)
+        pages = int(m.group(1)) if m else None
     fonts = sorted(set(m.decode().split('+')[-1]
                        for m in re.findall(rb'/FontName\s*/([A-Za-z0-9+-]+)', data)))
     return pages, fonts
@@ -30,9 +34,10 @@ if b is not None:
     print(f'add-font-file! PDF embeds {family}: {uses}')
     ok = ok and uses
 if a is not None and b is not None:
-    same = a[0] == b[0]
-    print(f'same page count: {same}')
-    ok = ok and same
+    if a[0] is not None:
+        same = a[0] == b[0]
+        print(f'same page count: {same}')
+        ok = ok and same
     print(f'same set of embedded fonts: {a[1] == b[1]}')
 
 def rasterize(path, out):

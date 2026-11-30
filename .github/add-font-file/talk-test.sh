@@ -30,10 +30,9 @@ echo "=== 1. the talk's own loader, with the font file in its fonts folder"
 
 echo "=== 2. no font file anywhere (the talk should refuse to start)"
 (cd "$WORK/api" && PANGOCAIRO_BACKEND=${TALK_BACKEND:-} $RUN racket talk.rhm $ARGS -o ../none.pdf 2>&1 | head -4)
-if [ -s "$WORK/none.pdf" ]; then echo "UNEXPECTED: rendered without the font"; NEG=fail; else NEG=ok; fi
+if [ -s "$WORK/none.pdf" ]; then echo "UNEXPECTED: rendered without the font"; NEG=fail; else echo "no PDF, as expected"; NEG=ok; fi
 
 echo "=== 3. add-font-file! before the talk is loaded"
-ADD="(require racket/draw) (add-font-file! (vector-ref (current-command-line-arguments) 0))"
 (cd "$WORK/api" && TALK_FONT="$FONT" PANGOCAIRO_BACKEND=${TALK_BACKEND:-} $RUN racket \
    -e '(require racket/draw) (add-font-file! (getenv "TALK_FONT"))' \
    -u talk.rhm $ARGS -o ../api.pdf); echo "exit $?"
