@@ -1,0 +1,236 @@
+name: add-font-file
+
+# Checks `add-font-file!` on each platform with fonts that are not
+# installed on the runner.
+
+on:
+  push:
+    branches: [add-font-file]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            arch: x64
+          - name: Mac OS (arm64)
+            os: macos-latest
+            arch: arm64
+          - name: Mac OS (x64)
+            os: macos-15-intel
+            arch: x64
+          - name: Linux (Ubuntu 22.04, system Pango)
+            os: ubuntu-22.04
+            arch: x64
+          - name: Linux (Ubuntu 24.04, system Pango)
+            os: ubuntu-24.04
+            arch: x64
+          # Debian 13 has Pango 1.56, where `pango_font_map_add_font_file` exists
+          - name: Linux (Debian 13 container, Pango 1.56)
+            os: ubuntu-latest
+            arch: x64
+            container: debian:trixie
+          - name: Linux (Debian unstable container, newest Pango)
+            os: ubuntu-latest
+            arch: x64
+            container: debian:sid
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install drawing libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          SUDO=$(command -v sudo || true)
+          $SUDO apt-get update
+          $SUDO apt-get install -y ca-certificates curl git fontconfig fonts-dejavu-core libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libfontconfig1 python3 python3-fonttools xvfb xauth
+          $SUDO apt-get install -y libjpeg-turbo8 || $SUDO apt-get install -y libjpeg62-turbo
+          $SUDO apt-get install -y libpng16-16 || $SUDO apt-get install -y libpng16-16t64
+          $SUDO apt-get install -y libgtk-3-0 || $SUDO apt-get install -y libgtk-3-0t64
+
+      - uses: actions/setup-python@v5
+        if: runner.os != 'Linux'
+        with:
+          python-version: '3.12'
+
+      - name: Install fontTools (Windows and Mac OS)
+        if: runner.os != 'Linux'
+        run: python -m pip install fonttools
+
+      - uses: Bogdanp/setup-racket@v1.15
+        with:
+          architecture: ${{ matrix.arch }}
+          distribution: full
+          variant: CS
+          version: current
+
+      # Libraries that depend on `racket/draw` have to be recompiled, and
+      # the installation is not necessarily writable
+      - name: Compile to a separate directory
+        run: |
+          SEP=":"
+          if [ "$RUNNER_OS" = "Windows" ]; then SEP=";"; fi
+          echo "PLTCOMPILEDROOTS=${RUNNER_TEMP}/zo${SEP}same" >> "$GITHUB_ENV"
+
+      - name: Use this checkout's draw-lib
+        run: |
+          raco link -u --root draw-lib
+          raco make -v draw-lib/racket/draw.rkt draw-test/tests/racket/draw/add-font-file.rkt
+          raco make .github/add-font-file/deps.rkt .github/add-font-file/extra.rkt
+          racket -e '(displayln (collection-file-path "dc.rkt" "racket" "draw" "private"))'
+
+      - name: Versions
+        run: |
+          racket --version
+          racket -e '(require racket/draw/unsafe/pango) (printf "Pango ~a\n" (pango_version))'
+          racket -e '(require racket/draw/unsafe/pango) (printf "pango_font_map_add_font_file available: ~a\n" (and pango_font_map_add_font_file #t))'
+
+      - name: Download fonts that are not installed
+        run: |
+          mkdir -p "$RUNNER_TEMP/fonts" "$RUNNER_TEMP/ttc-src"
+          cd "$RUNNER_TEMP/fonts"
+          G=https://github.com/google/fonts/raw/main/ofl
+          curl -fsSL -o Lobster-Regular.ttf $G/lobster/Lobster-Regular.ttf
+          curl -fsSL -o CrimsonText-Regular.ttf $G/crimsontext/CrimsonText-Regular.ttf
+          curl -fsSL -o CrimsonText-Bold.ttf $G/crimsontext/CrimsonText-Bold.ttf
+          curl -fsSL -o Oswald.ttf "$G/oswald/Oswald%5Bwght%5D.ttf"
+          curl -fsSL -o SourceSerif4-Regular.otf https://github.com/adobe-fonts/source-serif/raw/release/OTF/SourceSerif4-Regular.otf
+          curl -fsSL -o ../ttc-src/Pacifico-Regular.ttf $G/pacifico/Pacifico-Regular.ttf
+          curl -fsSL -o ../ttc-src/Bangers-Regular.ttf $G/bangers/Bangers-Regular.ttf
+          PY=python3
+          if [ "$RUNNER_OS" != "Linux" ]; then PY=python; fi
+          $PY -c "from fontTools.ttLib import TTFont, TTCollection; c = TTCollection(); c.fonts = [TTFont('../ttc-src/Pacifico-Regular.ttf'), TTFont('../ttc-src/Bangers-Regular.ttf')]; c.save('two.ttc')"
+          ls -l
+
+      - name: Test add-font-file!
+        run: raco test draw-test/tests/racket/draw/add-font-file.rkt draw-test/tests/racket/draw/add-font-file-more.rkt
+
+      # Adding from several places at once is a race, so try it many times
+      - name: Repeat the additional test
+        if: always()
+        run: |
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            raco test draw-test/tests/racket/draw/add-font-file-more.rkt > "$RUNNER_TEMP/more.log" 2>&1 || { echo "FAILED on run $i"; grep -v Pango-WARNING "$RUNNER_TEMP/more.log" | head -60; exit 1; }
+          done
+          echo "20 runs passed"
+
+      - name: More font files (.otf, .ttc, variable, two-file family, pict)
+        if: always()
+        run: |
+          export PLT_ADD_FONT_DIR="$RUNNER_TEMP/fonts"
+          raco test .github/add-font-file/extra.rkt
+
+      - name: More font files, with the GUI library
+        if: always()
+        run: |
+          export PLT_ADD_FONT_DIR="$RUNNER_TEMP/fonts"
+          export PLT_ADD_FONT_GUI=1
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a raco test .github/add-font-file/extra.rkt
+          else
+            raco test .github/add-font-file/extra.rkt
+          fi
+
+      - name: Existing tests that need no GUI
+        if: always()
+        run: |
+          cd draw-test/tests/racket/draw
+          raco test font.rkt font-maps.rkt record-dc.rkt parallel.rkt color.rkt clip-check.rkt unsafe-draw.rkt
+
+      - name: Build the documentation
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          raco link -u --root draw-doc
+          raco scribble --htmls --dest "$RUNNER_TEMP/doc" +m draw-doc/scribblings/draw/draw.scrbl 2>&1 | tee "$RUNNER_TEMP/doc.log"
+          grep -q "add-font-file" "$RUNNER_TEMP/doc/draw/Drawing_Functions.html"
+
+  # Renders a real Rhombus slideshow talk with a typeface that is not
+  # installed, through the talk's own loader and through `add-font-file!`
+  talk:
+    name: Talk, ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            arch: x64
+          - name: Mac OS (arm64)
+            os: macos-latest
+            arch: arm64
+          - name: Linux (Ubuntu 24.04, Pango 1.52)
+            os: ubuntu-24.04
+            arch: x64
+          - name: Linux (Debian unstable container, newest Pango)
+            os: ubuntu-latest
+            arch: x64
+            container: debian:sid
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: oflatt/talks
+          path: talks
+
+      - name: Install libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          SUDO=$(command -v sudo || true)
+          $SUDO apt-get update
+          $SUDO apt-get install -y ca-certificates curl git fontconfig fonts-dejavu-core libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libpangoft2-1.0-0 libfontconfig1 python3 xvfb xauth poppler-utils
+          $SUDO apt-get install -y libjpeg-turbo8 || $SUDO apt-get install -y libjpeg62-turbo
+          $SUDO apt-get install -y libpng16-16 || $SUDO apt-get install -y libpng16-16t64
+          $SUDO apt-get install -y libgtk-3-0 || $SUDO apt-get install -y libgtk-3-0t64
+
+      - name: Install poppler (Mac OS)
+        if: runner.os == 'macOS'
+        run: brew install poppler
+
+      - uses: Bogdanp/setup-racket@v1.15
+        with:
+          architecture: ${{ matrix.arch }}
+          distribution: full
+          variant: CS
+          version: current
+
+      - name: Install Rhombus
+        run: raco pkg install --auto --no-docs --skip-installed rhombus-lib rhombus-pict-lib rhombus-draw-lib rhombus-slideshow-lib rhombus-logo-lib
+
+      # Libraries that depend on `racket/draw` are recompiled in place
+      # here; a separate compiled-file root does not work for Rhombus
+      - name: Make the installation writable
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then echo "TALK_BACKEND=win32" >> "$GITHUB_ENV"; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            SUDO=$(command -v sudo || true)
+            $SUDO chmod -R a+w "$(racket -e '(display (path->string (simplify-path (build-path (find-system-path (quote collects-dir)) (quote up)))))')"
+          fi
+
+      - name: Use this checkout's draw-lib
+        run: |
+          raco link -u --root draw-lib
+          raco make -v draw-lib/racket/draw.rkt
+          racket -e '(displayln (collection-file-path "dc.rkt" "racket" "draw" "private"))'
+          racket -e '(require racket/draw/unsafe/pango) (printf "Pango ~a\n" (pango_version))'
+          # the GUI library loads its platform layer dynamically
+          raco setup --no-docs --no-launcher --no-install --no-post-install --pkgs gui-lib
+
+      - name: Render the talk both ways and compare
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/Lobster-Regular.ttf" https://github.com/google/fonts/raw/main/ofl/lobster/Lobster-Regular.ttf
+          bash .github/add-font-file/talk-test.sh "$PWD/talks/2026-general-exam" "$RUNNER_TEMP/Lobster-Regular.ttf" Lobster "$RUNNER_TEMP/talkwork"
