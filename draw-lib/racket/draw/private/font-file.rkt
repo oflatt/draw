@@ -123,85 +123,48 @@
 (define added-count 0)
 (define next-key (font-file-key 0))
 
+;; Incremented when this place sees more of the list
+(define generation 0)
+
 ;; A count of the added files, so that checking for a file added by
 ;; another place is just a memory read
 (define shared-count
-  (let ([p (malloc _intptr 'raw)])
-    (ptr-set! p _intptr 0)
-    (let ([old-p (register-process-global #"racket/draw:font-file-count" p)])
-      (cond
-        [old-p (free p) old-p]
-        [else p]))))
-
-;; Incremented when this place's view of the list changes
-(define generation 0)
-
-(define (path->global path)
-  (define bstr (bytes-append (path->bytes path) #"\0"))
-  (define p (malloc (bytes-length bstr) 'raw))
-  (memcpy p bstr (bytes-length bstr))
-  p)
-
-(define (global->path p)
-  (bytes->path (bytes-copy (cast p _pointer _bytes))))
-
-;; The following functions must be called in atomic mode
-
-(define (saw-font-file! path)
-  (set! added-font-files (cons path added-font-files))
-  (set! added-count (add1 added-count))
-  (set! next-key (font-file-key added-count)))
-
-;; Returns #t if another place has added a file
-(define (saw-new-font-files?)
-  (let loop ([any? #f])
-    (define p (register-process-global next-key #f))
-    (cond
-      [p (saw-font-file! (global->path p))
-         (loop #t)]
-      [else any?])))
-
-(define (publish-font-file! path)
-  (define p (path->global path))
-  (let loop ()
-    (cond
-      [(not (register-process-global next-key p))
-       (saw-font-file! path)]
-      [else
-       ;; another place claimed that key first
-       (saw-new-font-files?)
-       (if (member path added-font-files)
-           (free p)
-           (loop))]))
-  ;; Another place may be setting the count, too; checking for more
-  ;; files afterward means that the last one to set it has seen them all
-  (let loop ()
-    (ptr-set! shared-count _intptr added-count)
-    (when (saw-new-font-files?)
-      (loop))))
+  (let* ([p (malloc _intptr 'raw)]
+         [old-p (begin
+                  (ptr-set! p _intptr 0)
+                  (register-process-global #"racket/draw:font-file-count" p))])
+    (when old-p (free p))
+    (or old-p p)))
 
 ;; For a font map that was just created
 (define (install-font-files! fm)
   (for ([path (in-list (reverse added-font-files))])
     (font-map-add-font-file! fm path)))
 
-;; The default font map is the one that `get-face-list` consults
-(define (start-generation!)
-  (set! generation (add1 generation))
-  (define fm (pango_cairo_font_map_new))
-  (install-font-files! fm)
-  (pango_cairo_font_map_set_default fm))
-
-;; ----------------------------------------
+;; In atomic mode: sees the rest of the list and, if there is more,
+;; starts a new generation
+(define (sync-font-files!)
+  (let loop ([more? #f])
+    (define p (register-process-global next-key #f))
+    (cond
+      [p
+       (define path (bytes->path (bytes-copy (cast p _pointer _bytes))))
+       (set! added-font-files (cons path added-font-files))
+       (set! added-count (add1 added-count))
+       (set! next-key (font-file-key added-count))
+       (loop #t)]
+      [more?
+       (set! generation (add1 generation))
+       ;; the default font map is the one that `get-face-list` consults
+       (define fm (pango_cairo_font_map_new))
+       (install-font-files! fm)
+       (pango_cairo_font_map_set_default fm)])))
 
 ;; Returns a number that changes when a font file is added, including
 ;; by another place
 (define (font-file-generation)
   (unless (eqv? added-count (ptr-ref shared-count _intptr))
-    (start-atomic)
-    (when (saw-new-font-files?)
-      (start-generation!))
-    (end-atomic))
+    (call-as-atomic sync-font-files!))
   generation)
 
 (define (add-font-file! path-in)
@@ -212,14 +175,28 @@
     (raise (exn:fail:filesystem
             (format "~a: file not found\n  path: ~a" who path)
             (current-continuation-marks))))
-  (font-file-generation)
   (call-as-atomic
    (lambda ()
+     (sync-font-files!)
      (unless (member path added-font-files)
        (register-font-file! who path)
        ;; check that a font map accepts the file before other places see it
        (unless (font-map-add-font-file! (pango_cairo_font_map_new) path)
          (unregister-font-file! path)
          (fail who path "not accepted as a font by Pango"))
-       (publish-font-file! path)
-       (start-generation!)))))
+       ;; claim the first unused key
+       (define bstr (bytes-append (path->bytes path) #"\0"))
+       (define p (malloc (bytes-length bstr) 'raw))
+       (memcpy p bstr (bytes-length bstr))
+       (let loop ()
+         (when (register-process-global next-key p)
+           (sync-font-files!)
+           (loop)))
+       ;; Another place may be setting the count, too; checking for
+       ;; more files afterward means that the last one to set it has
+       ;; seen them all
+       (let loop ()
+         (sync-font-files!)
+         (ptr-set! shared-count _intptr added-count)
+         (when (register-process-global next-key #f)
+           (loop)))))))

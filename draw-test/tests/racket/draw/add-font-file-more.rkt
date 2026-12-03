@@ -92,7 +92,9 @@
     (u32-set! bstr (+ head-start 8) 0)
     (for ([k (in-range num-tables)])
       (define rec (+ 12 (* 16 k)))
-      (u32-set! bstr (+ rec 4) (checksum bstr (u32-ref bstr (+ rec 8)) (u32-ref bstr (+ rec 12)))))
+      (define start (u32-ref bstr (+ rec 8)))
+      (define len (u32-ref bstr (+ rec 12)))
+      (u32-set! bstr (+ rec 4) (checksum bstr start len)))
     (u32-set! bstr (+ head-start 8)
               (bitwise-and #xFFFFFFFF (- #xB1B0AFBA (checksum bstr 0 (bytes-length bstr)))))))
 
@@ -174,8 +176,9 @@
   ;; ----------------------------------------
   ;; Kinds of font files
 
-  (for ([fam (in-list '("Racket Draw Test" "Racket Draw Test CFF"
-                        "Racket Draw Test C1" "Racket Draw Test C2"))])
+  (define bundled-families
+    '("Racket Draw Test" "Racket Draw Test CFF" "Racket Draw Test C1" "Racket Draw Test C2"))
+  (for ([fam (in-list bundled-families)])
     (check-missing fam "before any add"))
 
   ;; a family in two files
@@ -207,9 +210,6 @@
   (check-false (equal? (pixels "Racket Draw Test C1" 'normal)
                        (pixels "Racket Draw Test C2" 'normal))
                ".ttc: the two fonts draw differently")
-
-  (define bundled-families
-    '("Racket Draw Test" "Racket Draw Test CFF" "Racket Draw Test C1" "Racket Draw Test C2"))
 
   ;; ----------------------------------------
   ;; Many files, one after another
@@ -321,9 +321,9 @@
       (for/list ([ns (in-list own)])
         (define pl (dynamic-place (quote-module-path in-place) 'go))
         ;; interleave the shared files with the place's own
-        (place-channel-put pl (map path->bytes
-                                   (map variant-file
-                                        (list (first ns) (first shared) (second ns) (second shared)))))
+        (define files
+          (map variant-file (list (first ns) (first shared) (second ns) (second shared))))
+        (place-channel-put pl (map path->bytes files))
         (place-channel-put pl early)
         pl))
     (for ([pl (in-list places)])

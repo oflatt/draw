@@ -155,8 +155,10 @@
 
     ;; Drawing: a font object made before the add, one made after, and
     ;; variations that use different font maps
-    (define (family-font #:size [size 60] #:weight [weight 'normal] #:smoothing [smoothing 'default]
-                         #:face [face family])
+    (define (family-font #:face [face family]
+                         #:size [size 60]
+                         #:weight [weight 'normal]
+                         #:smoothing [smoothing 'default])
       (make-font #:face face #:size size #:weight weight #:smoothing smoothing
                  #:size-in-pixels? #t))
     (define px-early (render early-font))
@@ -206,8 +208,8 @@
                 "record-dc% playback draws with the added font")
 
     ;; PDF, PostScript, and SVG output
-    (define (output-with make-dc suffix)
-      (define out-file (make-temporary-file (string-append "addfont~a." suffix)))
+    (define (check-output what make-dc)
+      (define out-file (make-temporary-file "addfont~a"))
       (dynamic-wind
        void
        (lambda ()
@@ -218,17 +220,14 @@
          (send dc draw-text probe 10 10)
          (send dc end-page)
          (send dc end-doc)
-         (file-size out-file))
+         (check-true (positive? (file-size out-file)) what))
        (lambda () (delete-file out-file))))
-    (check-true (positive? (output-with (lambda (f) (new pdf-dc% [interactive #f] [output f]
-                                                         [width 500] [height 120]))
-                                        "pdf"))
-                "pdf-dc% output is produced")
-    (check-true (positive? (output-with (lambda (f) (new post-script-dc% [interactive #f] [output f]
-                                                         [width 500] [height 120]))
-                                        "ps"))
-                "post-script-dc% output is produced")
-    (check-true (positive? (output-with (lambda (f) (new svg-dc% [output f] [exists 'truncate]
-                                                         [width 500] [height 120]))
-                                        "svg"))
-                "svg-dc% output is produced")))
+    (check-output "pdf-dc%"
+                  (lambda (f)
+                    (new pdf-dc% [interactive #f] [output f] [width 500] [height 120])))
+    (check-output "post-script-dc%"
+                  (lambda (f)
+                    (new post-script-dc% [interactive #f] [output f] [width 500] [height 120])))
+    (check-output "svg-dc%"
+                  (lambda (f)
+                    (new svg-dc% [output f] [exists 'truncate] [width 500] [height 120])))))

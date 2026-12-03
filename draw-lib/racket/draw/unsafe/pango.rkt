@@ -133,6 +133,7 @@
 (define-pango pango_font_map_add_font_file
   (_pfun PangoFontMap _path (_pointer = #f) -> _bool)
   #:fail (lambda () #f))
+
 (define-pangocairo pango_cairo_font_map_set_default (_pfun PangoFontMap -> _void))
 
 ;; A hook added by our patch (for Mac OS only):
