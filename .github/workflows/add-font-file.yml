@@ -115,6 +115,15 @@ jobs:
       - name: Test add-font-file!
         run: raco test draw-test/tests/racket/draw/add-font-file.rkt draw-test/tests/racket/draw/add-font-file-more.rkt
 
+      # Adding from several places at once is a race, so try it many times
+      - name: Repeat the additional test
+        if: always()
+        run: |
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            raco test draw-test/tests/racket/draw/add-font-file-more.rkt > "$RUNNER_TEMP/more.log" 2>&1 || { echo "FAILED on run $i"; grep -v Pango-WARNING "$RUNNER_TEMP/more.log" | head -60; exit 1; }
+          done
+          echo "20 runs passed"
+
       - name: More font files (.otf, .ttc, variable, two-file family, pict)
         if: always()
         run: |
