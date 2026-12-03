@@ -1391,9 +1391,8 @@
     (define size-cache (make-weak-hasheq))
     (define effective-scale-font-cached? #t)
 
-    ;; Font maps, and the contexts, layouts, and sizes that were
-    ;; computed with them, are discarded when a font file is added.
-    ;; This check is needed before using any of those.
+    ;; Discards font maps and everything that was computed with them
+    ;; if a font file has been added
     (define/private (check-font-generation)
       (unless (eqv? (font-file-generation) seen-font-generation)
         (start-atomic)

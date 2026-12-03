@@ -28,28 +28,17 @@ If @racket[all-variants?] is @racket[#f] (the default), then the
 
 @defproc[(add-font-file! [path path-string?]) void?]{
 
-Makes the fonts in the file @racket[path] available for drawing in the
- current Racket process, in addition to the fonts that are installed on
- the system. The fonts are not installed, and they are not available to
- other processes, but they are available in every place of the current
- process. Fonts cannot be removed once they are added. Adding the same
- file a second time has no effect.
+Makes the fonts in the file @racket[path] available by face name in
+ the current Racket process, including all places, without installing
+ them. The fonts are listed by @racket[get-face-list], and a
+ @racket[font%] object with a matching face name uses them, even if the
+ object was created earlier. Fonts cannot be removed once they are
+ added.
 
-After a file is added, its fonts can be used by name: a @racket[font%]
- object with a matching face name draws with the added font, and
- @racket[get-face-list] includes the added font's family. A
- @racket[font%] object that was created before its face was added does
- not need to be recreated: it draws and measures with the added font
- afterward. The result of an earlier drawing or measuring operation is
- not updated, however, so add font files before computing a layout that
- depends on them.
+Text that was drawn or measured before a file is added is not updated,
+ so add font files before computing a layout that depends on them.
 
-Common font-file formats such as TrueType (@filepath{.ttf} and
- @filepath{.ttc}) and OpenType (@filepath{.otf}) are supported on all
- platforms; support for other formats depends on the platform.
-
-If @racket[path] does not exist, the @racket[exn:fail:filesystem]
- exception is raised. If the file cannot be loaded as a font, the
+If the file does not exist or cannot be loaded as a font, the
  @racket[exn:fail] exception is raised. On Windows, the
  @racket[exn:fail:unsupported] exception is raised if the available
  version of Pango is older than 1.56.

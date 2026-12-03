@@ -1,42 +1,16 @@
 #lang racket/base
-;; Making a font file usable for drawing without installing it.
+;; Implements `add-font-file!`.
 ;;
-;; A font is found through a Pango font map, and each platform's font
-;; map finds fonts in its own way, so adding a file has two parts:
+;; A font file is registered with the platform for the current
+;; process, and it is added to each Pango font map when the font map
+;; is created. An existing font map is never updated, because the
+;; CoreText font map cannot be, and the Fontconfig font map of Pango
+;; 1.58 keeps stale lookups. Instead, adding a file starts a new
+;; generation, and "dc.rkt" discards its font maps when the generation
+;; changes.
 ;;
-;;  * The file is registered with the platform, once, for the current
-;;    process only. Nothing is installed, and no other process sees
-;;    the font.
-;;
-;;  * Each Pango font map is told about the file when the font map is
-;;    created. A font map that already exists when a file is added is
-;;    not updated in place, because that is not possible for all font
-;;    maps (CoreText) and leaves stale lookups cached in others
-;;    (Fontconfig with Pango 1.58). Instead, adding a file starts a
-;;    new generation, and "dc.rkt" discards the font maps of an older
-;;    generation.
-;;
-;; Windows: Pango's Win32 font map finds fonts through DirectWrite and
-;; shapes text with them, but Cairo then draws through GDI. So the
-;; file must be added to the font map with
-;; `pango_font_map_add_font_file` *and* registered privately with GDI;
-;; with only the former, GDI substitutes some other font and draws
-;; that font's glyphs at the added font's glyph indices.
-;;
-;; Unix: `pango_font_map_add_font_file` for Pango 1.56 and later. For
-;; older versions, the file is added to the current Fontconfig
-;; configuration, which a font map uses when it is created.
-;;
-;; Mac OS: Pango's CoreText font map does not implement
-;; `pango_font_map_add_font_file`, and it enumerates the available
-;; fonts just once, when it is created. Registering the file with
-;; CoreText at process scope makes it available to font maps that are
-;; created afterward.
-;;
-;; Places: registration with the platform is for the whole process, so
-;; the list of added files is kept for the whole process, too. Each
-;; place has its own font maps, and it starts a new generation when it
-;; notices that another place has added a file.
+;; Registration is for the whole process, so the list of added files
+;; is shared by all places.
 (require ffi/unsafe
          ffi/unsafe/define
          ffi/unsafe/atomic
@@ -57,14 +31,14 @@
 ;; ----------------------------------------
 ;; Registering a file with the platform
 
-;; register-font-file! : symbol path -> void
-;;   Raises an exception if the platform does not accept the file
-;; unregister-font-file! : path -> void
-;;   Needed only where a font map can reject a file that the
-;;   platform accepted
+;; `(register-font-file! who path)` raises an exception if the platform
+;; does not accept the file, and `(unregister-font-file! path)` is for
+;; when a font map then rejects it
 (define-values (register-font-file! unregister-font-file!)
   (case (system-type)
     [(windows)
+     ;; Pango finds fonts through DirectWrite, but Cairo draws them
+     ;; with GDI, so GDI needs the file, too
      (define-ffi-definer define-gdi (ffi-lib "gdi32.dll"))
      (define FR_PRIVATE #x10)
      (define-gdi AddFontResourceExW
@@ -82,6 +56,7 @@
       (lambda (path)
         (void (RemoveFontResourceExW (path->string path) FR_PRIVATE))))]
     [(macosx)
+     ;; The CoreText font map finds registered fonts when it is created
      (define cf-lib (ffi-lib "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"))
      (define ct-lib (ffi-lib "/System/Library/Frameworks/CoreText.framework/CoreText"))
      (define-ffi-definer define-cf cf-lib)
@@ -100,9 +75,8 @@
         (define bstr (path->bytes path))
         (define url (CFURLCreateFromFileSystemRepresentation bstr (bytes-length bstr) #f))
         (unless url (fail who path "could not be converted to a URL"))
-        ;; Registration reports failure for a file that is already
-        ;; registered, which is fine, so whether the file is a font is
-        ;; determined by whether it has any font descriptors
+        ;; Registration fails for a file that is already registered,
+        ;; so check for font descriptors, instead
         (define descs (CTFontManagerCreateFontDescriptorsFromURL url))
         (define font? (and descs (positive? (CFArrayGetCount descs))))
         (when descs (CFRelease descs))
@@ -114,54 +88,43 @@
       void)]
     [else
      (define-ffi-definer define-fc fontconfig-lib)
-     ;; Fontconfig does not allow a configuration to be changed while
-     ;; it is changed or used by another thread, which can happen with
-     ;; places, so use the lock that guards Pango calls
+     ;; Pango 1.56 and later needs no registration. For older versions,
+     ;; a font map uses the Fontconfig configuration that is current
+     ;; when it is created. The lock is the one for Pango calls, since
+     ;; another place must not use the configuration during a change.
      (define-fc FcConfigAppFontAddFile
        (_fun #:lock-name (or cairo-lock-name "pango-lock") (_pointer = #f) _path -> _bool))
      (values
       (lambda (who path)
-        ;; Pango 1.56 and later needs no registration
         (unless pango_font_map_add_font_file
           (unless (FcConfigAppFontAddFile path)
             (fail who path "not accepted as a font by Fontconfig"))))
       void)]))
 
-;; Returns #f if the font map rejects the file
+;; For a font map that was just created; returns #f if the font map
+;; rejects the file
 (define (font-map-add-font-file! fm path)
-  (cond
-    [(eq? 'macosx (system-type))
-     ;; a font map finds registered fonts when it is created
-     #t]
-    [pango_font_map_add_font_file
-     (pango_font_map_add_font_file fm path)]
-    [else
-     ;; registered with Fontconfig, which a new font map consults
-     #t]))
+  (or (eq? 'macosx (system-type))
+      (not pango_font_map_add_font_file)
+      (pango_font_map_add_font_file fm path)))
 
 ;; ----------------------------------------
 ;; Added files
 
-;; The process-wide list of added files is a sequence of process
-;; globals: the Nth added file is registered under the Nth key, as a
-;; pointer to the path's length followed by its bytes. A file is added
-;; by claiming the first unused key; `register-process-global` makes a
-;; claim atomic across places. Nothing is ever removed.
+;; The list of added files is a sequence of process globals: the Nth
+;; file's path is registered under the Nth key. A file is added by
+;; claiming the first unused key, which `register-process-global`
+;; makes atomic across places.
 (define (font-file-key n)
   (string->bytes/utf-8 (format "racket/draw:font-file:~a" n)))
 
-;; This place's view of the list, as complete paths with the most
-;; recent first, and the key that follows the ones it has seen
+;; The part of the list that this place has seen, most recent first
 (define added-font-files '())
 (define added-count 0)
 (define next-key (font-file-key 0))
 
-;; One more process global points to a count of the added files, so
-;; that checking for a file added by another place is just a memory
-;; read. A place that adds a file sets the count to the number of
-;; files that it has seen, so the count can be briefly too low when
-;; places add files at the same time, but it is never left that way;
-;; see `publish-font-file!`.
+;; A count of the added files, so that checking for a file added by
+;; another place is just a memory read
 (define shared-count
   (let ([p (malloc _intptr 'raw)])
     (ptr-set! p _intptr 0)
@@ -174,18 +137,13 @@
 (define generation 0)
 
 (define (path->global path)
-  (define bstr (path->bytes path))
-  (define len (bytes-length bstr))
-  (define p (malloc (+ (ctype-sizeof _intptr) len) 'raw))
-  (ptr-set! p _intptr len)
-  (memcpy p (ctype-sizeof _intptr) bstr len)
+  (define bstr (bytes-append (path->bytes path) #"\0"))
+  (define p (malloc (bytes-length bstr) 'raw))
+  (memcpy p bstr (bytes-length bstr))
   p)
 
 (define (global->path p)
-  (define len (ptr-ref p _intptr))
-  (define bstr (make-bytes len))
-  (memcpy bstr 0 p (ctype-sizeof _intptr) len)
-  (bytes->path bstr))
+  (bytes->path (bytes-copy (cast p _pointer _bytes))))
 
 ;; The following functions must be called in atomic mode
 
@@ -215,15 +173,14 @@
        (if (member path added-font-files)
            (free p)
            (loop))]))
-  ;; If another place added a file at the same time, then it may have
-  ;; set a larger count already; checking for more files after setting
-  ;; the count ensures that the last place to set it has seen them all
+  ;; Another place may be setting the count, too; checking for more
+  ;; files afterward means that the last one to set it has seen them all
   (let loop ()
     (ptr-set! shared-count _intptr added-count)
     (when (saw-new-font-files?)
       (loop))))
 
-;; Adds each file to a font map that was just created
+;; For a font map that was just created
 (define (install-font-files! fm)
   (for ([path (in-list (reverse added-font-files))])
     (font-map-add-font-file! fm path)))
@@ -237,9 +194,8 @@
 
 ;; ----------------------------------------
 
-;; Returns a number that changes when a font file is added, in which
-;; case existing font maps and anything computed with them must be
-;; discarded. This is called for each text operation.
+;; Returns a number that changes when a font file is added, including
+;; by another place
 (define (font-file-generation)
   (unless (eqv? added-count (ptr-ref shared-count _intptr))
     (start-atomic)
@@ -261,8 +217,7 @@
    (lambda ()
      (unless (member path added-font-files)
        (register-font-file! who path)
-       ;; make sure that a font map accepts the file before telling
-       ;; other places about it
+       ;; check that a font map accepts the file before other places see it
        (unless (font-map-add-font-file! (pango_cairo_font_map_new) path)
          (unregister-font-file! path)
          (fail who path "not accepted as a font by Pango"))
