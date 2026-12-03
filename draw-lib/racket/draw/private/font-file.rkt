@@ -44,7 +44,8 @@
          ffi/winapi
          (only-in ffi/file security-guard-check-file)
          "../unsafe/pango.rkt"
-         "../unsafe/cairo-lib.rkt")
+         "../unsafe/cairo-lib.rkt"
+         (only-in "../unsafe/cairo.rkt" cairo-lock-name))
 
 (provide add-font-file!
          (protect-out font-file-generation
@@ -113,7 +114,11 @@
       void)]
     [else
      (define-ffi-definer define-fc fontconfig-lib)
-     (define-fc FcConfigAppFontAddFile (_fun (_pointer = #f) _path -> _bool))
+     ;; Fontconfig does not allow a configuration to be changed while
+     ;; it is changed or used by another thread, which can happen with
+     ;; places, so use the lock that guards Pango calls
+     (define-fc FcConfigAppFontAddFile
+       (_fun #:lock-name (or cairo-lock-name "pango-lock") (_pointer = #f) _path -> _bool))
      (values
       (lambda (who path)
         ;; Pango 1.56 and later needs no registration
