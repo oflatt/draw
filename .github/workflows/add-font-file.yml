@@ -113,7 +113,7 @@ jobs:
           ls -l
 
       - name: Test add-font-file!
-        run: raco test draw-test/tests/racket/draw/add-font-file.rkt
+        run: raco test draw-test/tests/racket/draw/add-font-file.rkt draw-test/tests/racket/draw/add-font-file-more.rkt
 
       - name: More font files (.otf, .ttc, variable, two-file family, pict)
         if: always()
