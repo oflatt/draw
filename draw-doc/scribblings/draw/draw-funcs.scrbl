@@ -38,11 +38,11 @@ Makes the fonts in the file @racket[path] available for drawing in the
 After a file is added, its fonts can be used by name: a @racket[font%]
  object with a matching face name draws with the added font, and
  @racket[get-face-list] includes the added font's family. A
- @racket[font%] object refers to its face only by name, so a font object
- that was created before its face was added draws and measures with the
- added font afterward. The result of an earlier drawing or measuring
- operation is not updated, however, so add font files before computing
- a layout that depends on them.
+ @racket[font%] object that was created before its face was added does
+ not need to be recreated: it draws and measures with the added font
+ afterward. The result of an earlier drawing or measuring operation is
+ not updated, however, so add font files before computing a layout that
+ depends on them.
 
 Common font-file formats such as TrueType (@filepath{.ttf} and
  @filepath{.ttc}) and OpenType (@filepath{.otf}) are supported on all
