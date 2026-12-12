@@ -6,7 +6,6 @@ name: add-font-file
 on:
   push:
     branches: [add-font-file]
-  pull_request:
   workflow_dispatch:
 
 jobs:
