@@ -129,12 +129,11 @@
 ;; A count of the added files, so that checking for a file added by
 ;; another place is just a memory read
 (define shared-count
-  (let* ([p (malloc _intptr 'raw)]
-         [old-p (begin
-                  (ptr-set! p _intptr 0)
-                  (register-process-global #"racket/draw:font-file-count" p))])
-    (when old-p (free p))
-    (or old-p p)))
+  (let ([p (malloc _intptr 'raw)])
+    (ptr-set! p _intptr 0)
+    (let ([old-p (register-process-global #"racket/draw:font-file-count" p)])
+      (when old-p (free p))
+      (or old-p p))))
 
 ;; For a font map that was just created
 (define (install-font-files! fm)
